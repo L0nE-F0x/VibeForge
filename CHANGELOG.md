@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 - The **Viewer** pages through long files and avoids expanding deeply nested JSON into a huge preview. **Find** and line selection work across pages. **Source** switches back to **Formatted**, and line links go to the original source.
 - **Live** previews refresh when a generator replaces an image at the same path, including during a burst of file changes. Turning off **Live** releases the file watch. The side browser batches errors and stops collecting them when hidden.
 - Viby keeps an external terminal open if it cannot verify which conversation to resume. Crash recovery distinguishes agents with similar names, and session discovery reads only the start of large logs.
-- A large event from a Claude planner no longer prevents Viby from receiving the next reply.
+- A large event from a Claude planner no longer prevents Viby from receiving the next reply. Reply tracking reads bursts of CLI output in small chunks and skips individual log records larger than 16 MiB without changing the log on disk.
 
 ## [4.13.1] - 2026-12-30
 

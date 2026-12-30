@@ -66,6 +66,34 @@ describe("waiting for a folder across a restart", () => {
     next.svc.close();
   });
 
+  it("honors Mark done during folder inspection, then protects an explicit re-run during launch", async () => {
+    const ctx = setup();
+    const agent = await agentIn(ctx);
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    const task = ctx.svc.saveTask({ title: "Check before starting", agentId: agent.id, workspaceId: workspace.id });
+    const turns = (ctx.svc as unknown as { turns: { busyIn: () => Promise<unknown[]> } }).turns;
+    const inspect = turns.busyIn;
+    turns.busyIn = async () => {
+      ctx.svc.setTaskStatus(task.id, "done");
+      return [];
+    };
+    await expect(ctx.svc.executeTask(task.id)).rejects.toThrow(/task changed while waiting/);
+    expect(ctx.spawns).toHaveLength(0);
+    expect(ctx.svc.listTasks()[0]).toMatchObject({ status: "done", waiting: null });
+    turns.busyIn = inspect;
+
+    const spawn = ctx.host.spawn;
+    ctx.host.spawn = async (request) => {
+      expect(() => ctx.svc.setTaskStatus(task.id, "todo")).toThrow(/finish starting/);
+      await expect(ctx.svc.deleteTask(task.id)).rejects.toThrow(/finish starting/);
+      return spawn(request);
+    };
+    await ctx.svc.executeTask(task.id);
+    expect(ctx.spawns).toHaveLength(1);
+    expect(ctx.svc.listTasks()[0]).toMatchObject({ status: "running" });
+    ctx.svc.close();
+  });
+
   it("cancels a waiting Execute when the user marks the task Done, including across restart", async () => {
     const time = clock();
     const ctx = setup({ now: time.now });

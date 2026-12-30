@@ -134,8 +134,10 @@ export async function readStart(file: string, length: number): Promise<string | 
 export interface Tail {
   /** The size at the last read; -1 until a read succeeds. */
   size: number;
-  /** Where the next read starts: the end of the last whole line. */
+  /** Where the next read starts, usually the end of the last whole line. */
   offset: number;
+  /** A record larger than the entire history window is still being written. */
+  skipping: boolean;
   rows: LogRow[];
   /** Each row's length, beside it; 0 for a row kept past the window. */
   sizes: number[];
@@ -146,7 +148,7 @@ export interface Tail {
   turn: Turn | null;
 }
 
-export const newTail = (): Tail => ({ size: -1, offset: 0, rows: [], sizes: [], bytes: 0, rest: "", turn: null });
+export const newTail = (): Tail => ({ size: -1, offset: 0, skipping: false, rows: [], sizes: [], bytes: 0, rest: "", turn: null });
 
 /** The rows read so far, with the line still being written if it already reads as one. */
 export const rowsIn = (tail: Tail): LogRow[] => (tail.rest.trim() ? [...tail.rows, ...logRows(tail.rest)] : tail.rows);
@@ -179,24 +181,48 @@ export async function follow(file: string, tail: Tail, back: number, keep: Keep 
     handle = await fs.promises.open(file, "r");
     const size = (await handle.stat()).size;
     if (size === tail.size) return false;
-    if (tail.size < 0 || size < tail.offset) Object.assign(tail, { offset: Math.max(0, size - back), rows: [], sizes: [], bytes: 0, rest: "" });
-    tail.size = size;
-    const buffer = Buffer.alloc(size - tail.offset);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, tail.offset);
-    const bytes = buffer.subarray(0, bytesRead);
-    // Split as bytes at the last newline, so a character a write in progress cut in two is read whole next time.
-    const end = bytes.lastIndexOf(10) + 1;
-    for (const line of bytes.subarray(0, end).toString("utf8").split("\n")) {
-      if (!line.trim()) continue;
-      const [row] = logRows(line);
-      if (!row) continue;
-      tail.rows.push(row);
-      tail.sizes.push(line.length + 1);
-      tail.bytes += line.length + 1;
+    if (tail.size < 0 || size < tail.size) Object.assign(tail, newTail(), { offset: Math.max(0, size - back) });
+
+    // A build or tool can append far more than our window between two polls. Read in slices
+    // and trim as we go, retaining prompt markers even if the answer is many slices later.
+    let position = tail.offset;
+    const buffer = Buffer.allocUnsafe(Math.min(LOOKBACK_BYTES, size - position));
+    let parts: Buffer[] = [];
+    while (position < size) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - position), position);
+      if (!bytesRead) break;
+      const bytes = buffer.subarray(0, bytesRead);
+      let start = 0;
+      for (let nl = bytes.indexOf(10); nl !== -1; nl = bytes.indexOf(10, start)) {
+        const length = position + nl - tail.offset;
+        if (!tail.skipping && length <= SENT_BYTES) {
+          const piece = bytes.subarray(start, nl);
+          const [row] = logRows((parts.length ? Buffer.concat([...parts, piece]) : piece).toString("utf8"));
+          if (row) {
+            tail.rows.push(row);
+            tail.sizes.push(length + 1);
+            tail.bytes += length + 1;
+          }
+        }
+        parts = [];
+        tail.skipping = false;
+        start = nl + 1;
+        tail.offset = position + start;
+      }
+      position += bytesRead;
+      if (tail.skipping || position - tail.offset > SENT_BYTES) {
+        // Never keep re-reading an unbounded partial record or parse its suffix as a new row.
+        parts = [];
+        tail.skipping = true;
+        tail.offset = position;
+      } else if (start < bytesRead) {
+        // Copy only the unfinished bytes. The next read reuses the buffer, possibly mid-character.
+        parts.push(Buffer.from(bytes.subarray(start)));
+      }
+      trim(tail, keep, most);
     }
-    trim(tail, keep, most);
-    tail.rest = bytes.subarray(end).toString("utf8");
-    tail.offset += end;
+    tail.size = position;
+    tail.rest = parts.length ? Buffer.concat(parts).toString("utf8") : "";
     return true;
   } catch {
     return false;
