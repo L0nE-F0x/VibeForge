@@ -6,9 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.13.1] - 2026-12-30
+
 ### Fixed
 
-- **Large build folders no longer freeze VibeForge.** With the **Files** panel or a **Live** preview open, a build deleting a large cache could leave the whole app unresponsive for minutes. Folders such as `target`, `node_modules` and `dist` are now left out of file watching entirely.
+- **Builds clearing large caches.** VibeForge could freeze for minutes when a build deleted many files with **Files** or a **Live** preview open. The file watcher now skips folders such as `target`, `node_modules` and `dist` entirely.
+- **CLI menu summaries.** A long highlighted option could crash VibeForge when the menu had no question above it. Long single-line questions now appear only once, and VibeForge ignores a highlighted row with no label.
 
 ## [4.13.0] - 2026-12-29
 
@@ -2469,7 +2472,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.13.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.13.1...HEAD
+[4.13.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.1
 [4.13.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.0
 [4.12.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.12.0
 [4.11.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.1

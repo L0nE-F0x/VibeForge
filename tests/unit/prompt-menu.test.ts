@@ -264,6 +264,24 @@ describe("what a prompt asks, in one line", () => {
   it("falls back on the highlighted answer when nothing stands above", () => {
     expect(promptWords(read([" ❯ 1. Update now", "   2. Skip"]), 100)).toBe("Update now");
   });
+
+  it("truncates a long highlighted option when no question stands above", () => {
+    const words = promptWords(read([` ❯ 1. ${"continue with ".repeat(20)}`, "   2. Skip"]), 140);
+    expect(words.length).toBeLessThanOrEqual(140);
+    expect(words).toMatch(/^continue with .*…$/);
+  });
+
+  it("truncates a single-line header without duplicating it", () => {
+    const long = [line, ` ${"very long question ".repeat(15)}`, " ❯ 1. Yes", "   2. No"];
+    const words = promptWords(read(long), 100);
+    expect(words.length).toBeLessThanOrEqual(100);
+    expect(words).toMatch(/…$/);
+    expect(words).not.toContain("… · ");
+  });
+
+  it("ignores a marked numbered row with no label after stripping borders", () => {
+    expect(readPromptMenu([" ❯ 1. |", "   2. Skip"])).toBeNull();
+  });
 });
 
 describe("which answer Viby gives", () => {

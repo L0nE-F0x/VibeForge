@@ -68,7 +68,9 @@ function menuAt(rows: readonly string[], marked: number, column: number, number:
     const numbered = /^(\d{1,2})[.)]\s+(.+)$/.exec(label);
     return numbered && { number: Number(numbered[1]), label: numbered[2] };
   };
-  const found = new Map<number, PromptOption>([[marked, option(marked)!]]);
+  const firstOption = option(marked);
+  if (!firstOption) return null;
+  const found = new Map<number, PromptOption>([[marked, firstOption]]);
   // Those with numbers can be told from the lines that go on with them. Without, the first other row is the end.
   const walk = (step: 1 | -1) => {
     let next = (number ?? 0) + step;
@@ -151,10 +153,12 @@ export function promptText({ asks, options }: PromptMenu, most: number): string 
 
 /** What a menu asks in one line, for a person: the start of it, and the question at the end when both don't fit. */
 export function promptWords({ asks, options, at }: PromptMenu, most: number): string {
-  const all = (asks.length ? asks : [options[at].label]).join(" · ");
+  const parts = asks.length ? asks : options[at] ? [options[at].label] : [];
+  const all = parts.join(" · ");
   if (all.length <= most) return all;
-  const last = cutText(asks.at(-1)!, Math.floor(most / 2));
-  return `${cutText(asks.slice(0, -1).join(" · ") || asks[0], most - last.length - 4).trimEnd()}… · ${last}`;
+  if (parts.length <= 1) return most <= 0 ? "" : `${cutText(all, most - 1).trimEnd()}…`;
+  const last = cutText(parts[parts.length - 1], Math.floor(most / 2));
+  return `${cutText(parts.slice(0, -1).join(" · "), most - last.length - 4).trimEnd()}… · ${last}`;
 }
 
 const YES = /^(?:yes|allow|approve|accept|proceed|continue|trust|run|confirm)\b/i;
