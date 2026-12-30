@@ -95,7 +95,7 @@ export function sealedArgs(row: EngineRow, args: string[]): string[] {
 }
 
 function buildSideSchemas() {
-  const { hangup: _hangup, confirmWaiting: _confirmWaiting, ...properties } = PLAN_SCHEMA.properties;
+  const { hangup: _hangup, confirmWaiting: _confirmWaiting, remaining: _remaining, ...properties } = PLAN_SCHEMA.properties;
   const side = {
     ...PLAN_SCHEMA,
     properties,

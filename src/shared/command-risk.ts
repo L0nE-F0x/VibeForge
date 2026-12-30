@@ -352,9 +352,9 @@ function stripHarmlessStderrRedirects(command: string): string {
       out += ch;
       continue;
     }
-    if (ch === "2" && command[i + 1] === ">" && (i === 0 || /[\s|&]/.test(command[i - 1]))) {
+    if (ch === "2" && command[i + 1] === ">" && (i === 0 || /[\s|&;]/.test(command[i - 1]))) {
       const rest = command.slice(i);
-      const safe = /^2>\s*\/dev\/null(?=$|[\s|&])|^2>&1(?=$|[\s|&])/.exec(rest);
+      const safe = /^2>\s*\/dev\/null(?=$|[\s|&;])|^2>&1(?=$|[\s|&;])/.exec(rest);
       if (safe) {
         i += safe[0].length - 1;
         continue;
@@ -365,12 +365,18 @@ function stripHarmlessStderrRedirects(command: string): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
-function splitUnquoted(command: string, sep: "&&" | "||" | "|"): string[] {
+function splitUnquoted(command: string, sep: "&&" | "||" | "|" | ";"): string[] {
   const parts: string[] = [];
   let cur = "";
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
+    // An escaped quote neither opens nor closes one, or what follows would hide inside it.
+    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+      cur += ch + command[i + 1];
+      i += 1;
+      continue;
+    }
     if (quote) {
       if (ch === quote) quote = null;
       cur += ch;
@@ -379,6 +385,11 @@ function splitUnquoted(command: string, sep: "&&" | "||" | "|"): string[] {
     if (ch === "'" || ch === '"') {
       quote = ch;
       cur += ch;
+      continue;
+    }
+    if (sep === ";" && ch === ";") {
+      parts.push(cur.trim());
+      cur = "";
       continue;
     }
     if (sep === "&&" && ch === "&" && command[i + 1] === "&") {
@@ -426,7 +437,9 @@ function hasUnsafeShellSyntax(command: string): boolean {
       quote = ch;
       continue;
     }
-    if (ch === ";" || ch === ">" || ch === "<" || ch === "`") return true;
+    // `;` is split like `&&`, each part judged by itself; `;;` belongs to `case`.
+    if (ch === ";" && command[i + 1] === ";") return true;
+    if (ch === ">" || ch === "<" || ch === "`") return true;
     if (ch === "$" && command[i + 1] === "(") return true;
     if (ch === "&" && command[i + 1] !== "&" && command[i - 1] !== "&") return true;
   }
@@ -437,7 +450,7 @@ function hasUnsafeShellSyntax(command: string): boolean {
  * Classifies a headless machine command into `"read"`, `"low"`, or `"high"` risk.
  * Always fails closed to `"high"` for unknown commands, shell syntax that can mutate or substitute,
  * privilege escalation, package changes, file redirects, or Protected Path references.
- * Allows harmless stderr-discard (`2>/dev/null`, `2>&1`) and `||` fallbacks when every branch is
+ * Allows harmless stderr-discard (`2>/dev/null`, `2>&1`) and `;` or `||` chains when every part is
  * itself classified as safe (e.g. `ls -la ~/.codex/AGENTS.md 2>/dev/null || true`).
  */
 export function classifyCommandRisk(
@@ -459,7 +472,7 @@ export function classifyCommandRisk(
   if (!normalized || hasUnsafeShellSyntax(normalized)) {
     return { risk: "high", reason: "Command uses redirects, subshells, or chaining that may mutate state." };
   }
-  const andParts = splitUnquoted(normalized, "&&");
+  const andParts = splitUnquoted(normalized.replace(/;$/, ""), ";").flatMap((part) => splitUnquoted(part, "&&"));
   let highest: CommandRiskLevel = "read";
   for (const andPart of andParts) {
     if (!andPart) return { risk: "high", reason: "Empty command segment." };
@@ -489,7 +502,7 @@ export function humanizeCommandLabel(command: string): string {
     .replace(/\s*\|\|\s*(?:true|echo\s+[^|&;]+|printf\s+[^|&;]+)$/i, "")
     .trim();
   if (!clean) return "command";
-  const firstPipe = splitUnquoted(splitUnquoted(clean, "&&")[0] ?? clean, "||")[0] ?? clean;
+  const firstPipe = splitUnquoted(splitUnquoted(splitUnquoted(clean, ";")[0] ?? clean, "&&")[0] ?? clean, "||")[0] ?? clean;
   const pipeSegs = splitUnquoted(firstPipe, "|");
   const words = splitSimpleWords(pipeSegs[0] ?? "");
   const [bin, ...rest] = words;

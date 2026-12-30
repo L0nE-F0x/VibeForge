@@ -33,6 +33,27 @@ function stepDiscrepancy(step: OrchestratorStep): string {
   return stripRawIds(stripCaptureNoise(withDisc.discrepancy ?? "")).trim();
 }
 
+const OWNS_UP_RE = /\b(?:couldn['’]t|can['’]t|cannot|didn['’]t|wasn['’]t|isn['’]t|hasn['’]t|not yet|still (?:needs?|waiting|to do)|needs? you)\b/i;
+
+/**
+ * Whether what the planner says AFTER seeing how its steps went must give way to VibeForge's own report.
+ * It answers what the person asked, so it stands, unless it says nothing or keeps quiet about something
+ * that went wrong. (What it says before the steps ran is a prediction: see shouldOverridePlannerSay.)
+ */
+export function hidesProblems(say: string, steps: readonly OrchestratorStep[], objective?: VibyObjective | null): boolean {
+  const words = say.trim();
+  if (!words || GENERIC_SAY_RE.test(words) || isRawCaptureReceipt(words)) return true;
+  if (ISSUE_RE.test(words) || OWNS_UP_RE.test(words)) return false;
+  if (objective && (objective.status === "partial" || objective.status === "blocked" || objective.items.some((item) => Boolean(item.discrepancy)))) return true;
+  return steps.some((step, i) => {
+    const lc = stepLifecycle(step);
+    if (stepDiscrepancy(step) || step.state === "skipped" || lc === "blocked" || lc === "launched") return true;
+    if (step.state !== "failed" && lc !== "failed") return false;
+    const next = steps[i + 1];
+    return !(next && stepCondition(next.options) === "failed" && next.state === "done");
+  });
+}
+
 /**
  * Whether pre-execution `plannerSay` / `turn.text` MUST be replaced with the verified postcondition
  * report so optimistic, future-tense, or discrepancy-blind claims are never presented as truth.
@@ -270,7 +291,8 @@ function stepVerificationText(step: OrchestratorStep): string {
 }
 
 function formatVerifiedStep(step: OrchestratorStep, label: string, terse: boolean): string {
-  const verification = stepVerificationText(step).replace(/\.+$/, "");
+  // A command's output is on its own card. In a sentence it is noise.
+  const verification = step.kind === "command" ? "" : stepVerificationText(step).replace(/\.+$/, "");
   if (verification) {
     if (step.kind === "memory" && verification.toLowerCase() === label.toLowerCase()) return label;
     return terse ? oneLine(verification, 110) : oneLine(verification, 160);
@@ -301,7 +323,8 @@ function formatVerifiedStep(step: OrchestratorStep, label: string, terse: boolea
   if (step.kind === "reminder" || step.kind === "settings") {
     return cleanResult ? oneLine(cleanResult, 120) : label;
   }
-  if (step.kind === "verify" || step.kind === "command" || step.kind === "inspect" || step.kind === "lookup" || step.kind === "web") {
+  if (step.kind === "command") return label;
+  if (step.kind === "verify" || step.kind === "inspect" || step.kind === "lookup" || step.kind === "web") {
     return cleanResult ? `${label}: ${oneLine(cleanResult, terse ? 80 : 120)}` : label;
   }
   return label;
@@ -653,8 +676,7 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
 
   const sentences: string[] = [];
   if (uniqueVerified.length) {
-    const heading = uniqueFailed.length || uniqueBlocked.length || uniqueSkipped.length || uniqueLaunched.length ? "Done" : "Verified";
-    sentences.push(`${heading}: ${compactVerifiedList(uniqueVerified, terse)}.`);
+    sentences.push(`Done: ${compactVerifiedList(uniqueVerified, terse)}.`);
   }
   if (uniqueStarted.length) {
     sentences.push(`Started and working: ${joinNatural(uniqueStarted)}.`);

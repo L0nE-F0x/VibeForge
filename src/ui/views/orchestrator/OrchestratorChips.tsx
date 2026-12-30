@@ -75,7 +75,10 @@ export const TurnChips = memo(function TurnChips({ turn, lookups }: { turn: Orch
   const ctxLookups = useContext(OrchestratorLookupsContext);
   const resolved = lookups ?? ctxLookups;
   const checks = turn.checks ?? [];
-  const steps = turn.plan === "waiting" || turn.plan === "cancelled" || turn.plan === "replaced" ? [] : (turn.steps ?? []).filter((step) => step.state === "done" || step.state === "failed");
+  const steps = turn.plan === "waiting" || turn.plan === "cancelled" || turn.plan === "replaced" ? [] : (turn.steps ?? []).filter(
+    // A command already has a chip with its output behind it.
+    (step) => (step.state === "done" || step.state === "failed") && !(step.kind === "command" && checks.some((check) => check.id === step.id || check.id === `cmd-${step.id}`)),
+  );
   if (!checks.length && !steps.length) return null;
   return (
     <div className="viby-chips">

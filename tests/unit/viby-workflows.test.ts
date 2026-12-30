@@ -238,7 +238,7 @@ describe("Viby across conversation, planning and work", () => {
     host.computer = { act, screenshot } as unknown as typeof host.computer;
     svc.saveSettings({ computerUse: { ...svc.getSettings().computerUse, on: true, desktop: { see: true, pointer: true, keys: false } } });
     await svc.orchestratorAsk("focus Calendar and take a look");
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(last().checks).toHaveLength(1);
     expect(act).toHaveBeenCalledTimes(1);
     expect(screenshot).toHaveBeenCalledTimes(1);

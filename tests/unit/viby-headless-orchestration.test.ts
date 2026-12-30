@@ -262,6 +262,7 @@ describe("26 Dec 2026 Base Reality + Harry Potter full headless orchestration ac
       if (plannerCalls.length === 1) {
         return planOut("On it — creating Harry Potter, the skill and directors, launching all three Codex swarm sessions, enabling auto-reply on all six sessions, and extending Watch until 16:00.", fullPlan);
       }
+      if (argv.some((arg) => arg.includes("[Those steps have run."))) return planOut("Harry Potter is set up and all six directors are working.", []);
       // Auto-reply answer for a subsequent question from one of the sessions.
       return planOut("Keep the candle-lit color temperature warm.", []);
     });
@@ -270,7 +271,7 @@ describe("26 Dec 2026 Base Reality + Harry Potter full headless orchestration ac
     await svc.orchestratorAsk(
       "Create a git-initialized Harry Potter workspace, create the wizarding-world-art-and-audio-direction skill, create Harry Potter Art Director and Harry Potter Game Director with that skill, launch Spec Writer, Art Director, and Game Director on Codex gpt-6.3-astra ultra swarm, coordinate them, enable auto-reply on all six sessions across Base Reality and Harry Potter, and extend my watch across all six sessions until 16:00.",
     );
-    await until(() => !svc.orchestratorView().thinking && svc.orchestratorView().turns.at(-1)?.plan === "done");
+    await until(() => !svc.orchestratorView().thinking && svc.orchestratorView().turns.some((t) => t.text.startsWith("Harry Potter is set up")));
     await w.pass(3 * SECOND);
 
     // 1. ZERO computer-use steps executed!
@@ -363,10 +364,9 @@ describe("26 Dec 2026 Base Reality + Harry Potter full headless orchestration ac
     const ans = await svc.orchestrator.crew.receive(directorB.pty, "ask", "Warm or cool candlelight?", 5000, new AbortController().signal);
     expect(ans).toMatchObject({ ok: true, by: "viby", reply: "Keep the candle-lit color temperature warm." });
 
-    // 8. Final verified completion report is concise, separates verified & started-and-working, with zero raw capture receipts!
-    const reportText = executedTurn.text;
-    expect(reportText).toMatch(/Verified:/i);
-    expect(reportText).toMatch(/Started and working:/i);
+    // 8. The job ends in Viby's own words, with zero receipts!
+    const reportText = svc.orchestratorView().turns.find((t) => t.text.startsWith("Harry Potter is set up"))!.text;
+    expect(reportText).toBe("Harry Potter is set up and all six directors are working.");
     expect(reportText).not.toMatch(/Checked app-ui|Captured app/i);
     expect(reportText).not.toMatch(/Done: updating Watch\. Skipped: updating Watch/i);
   });
@@ -468,6 +468,8 @@ describe("26 Dec 2026 Base Reality + Harry Potter full headless orchestration ac
           { kind: "talk", action: "auto-reply", target: "all" },
         ]);
       }
+      // Asked whether that was everything, it claims so. The failure must reach the person all the same.
+      if (call === 2) return planOut("Everything is set up.", []);
       // Resume attempt re-emits the same workspace/skill/agent creation + healthy retry for the failed launch
       return planOut("Resuming the remaining launch cleanly.", [
         { kind: "workspace", action: "create", name: "Harry Potter", folder: hpFolder, git: true },
@@ -498,7 +500,8 @@ describe("26 Dec 2026 Base Reality + Harry Potter full headless orchestration ac
     await vi.waitFor(
       () => {
         expect(svc.orchestratorView().thinking).toBe(false);
-        expect(svc.orchestratorView().turns.at(-1)?.plan).toBe("done");
+        expect(call).toBe(2);
+        expect(svc.orchestratorView().turns.at(-1)?.from).toBe("vibeforge");
       },
       { timeout: 5000 },
     );
@@ -523,7 +526,7 @@ describe("26 Dec 2026 Base Reality + Harry Potter full headless orchestration ac
 
     // Idempotent resume: re-running create steps MUST NOT duplicate workspace, skill, or agent!
     await svc.orchestratorAsk("Retry the failed Spec Writer launch");
-    await until(() => !svc.orchestratorView().thinking && svc.orchestratorView().turns.at(-1)?.plan === "done");
+    await until(() => !svc.orchestratorView().thinking && svc.orchestratorView().turns.findLast((t) => t.steps?.length)?.plan === "done");
     await w.pass(2 * SECOND);
 
     expect(svc.listWorkspaces().workspaces.filter((ws) => ws.name === "Harry Potter")).toHaveLength(1);
