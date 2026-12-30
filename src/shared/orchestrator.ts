@@ -427,6 +427,10 @@ export interface OrchestratorTurn {
   /** A plan: steps, and where it is. "replaced" is a plan the next answer took over. */
   steps?: OrchestratorStep[];
   plan?: "waiting" | "running" | "done" | "cancelled" | "replaced";
+  /** What the person's request still needs once these steps have run: Viby goes back for it. */
+  remaining?: string;
+  /** The request this plan carries out, when it isn't simply the message before it. */
+  job?: string;
   /** End the active voice call once this turn (and any plan it runs) has been carried out. */
   hangup?: boolean;
   /**

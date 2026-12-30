@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.14.0] - 2026-12-30
+
+Give **Viby** a whole job in one message, and it carries on until every part is done.
+
+### Changed
+
+- **Viby finishes the job.** Ask for several things at once, such as *"look at this project, make three agents with their own skills, open them and let me know"*. After each round of steps Viby sees how they went, does what is left, and stops only when all of it is done or it needs you. Before, it could stop after a first look at the project.
+- **Reports in plain words.** Viby tells you what it made, what each thing is for and what didn't work. It no longer shows what a command printed as its answer. The output is still there when you click the command under the reply.
+- If you say something while Viby's steps run, it answers and then goes back to the job.
+- If the planner drops out halfway, Viby says what was done and what is left, so you can say *"keep going"*.
+
+### Fixed
+
+- An answer from Viby could be replaced by a list of steps, or mention agents and skills from an earlier, unrelated request.
+- A planner that repeats steps it has already carried out can no longer create the same agent or send the same message twice.
+- With **Ask only for risky actions**, commands joined with `;` that only read files run without waiting for **Go**, as those joined with `&&` did.
+
+### Security
+
+- A command hidden behind an escaped quote could pass as one that only reads. Each part of the command is now checked.
+
 ## [4.13.2] - 2026-12-30
 
 ### Fixed
@@ -2483,7 +2504,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.13.2...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.14.0...HEAD
+[4.14.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.14.0
 [4.13.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.2
 [4.13.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.1
 [4.13.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.0

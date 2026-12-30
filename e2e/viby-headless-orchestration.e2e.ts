@@ -278,7 +278,7 @@ test(
     // 4. Verify desktop UI watch strip shows 6 CLIs and Viby completion report has zero capture noise!
     await app.waitFor(async () => /6 CLIs/.test(await app.text(".watch-strip")), { what: "watch strip to show 6 CLIs" });
     const vibyText = await app.text(".viby-view");
-    expect(vibyText).toMatch(/Verified:/i);
+    expect(vibyText).toMatch(/Done:/);
     expect(vibyText).toMatch(/Started and working:/i);
     expect(vibyText).not.toMatch(/Checked app-ui|Captured app/i);
 

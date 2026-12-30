@@ -32,7 +32,7 @@ if (!name || !folder) {
   process.exit(2);
 }
 
-/** @returns {{ plans?: Array<{ match?: string, structured: unknown, gate?: string }>, turns?: Array<{ match?: string, say?: string[], files?: Record<string, string>, gate?: string, busy?: boolean, after?: string[], exit?: number }> }} */
+/** @returns {{ plans?: Array<{ match?: string, saw?: string, structured: unknown, gate?: string }>, turns?: Array<{ match?: string, say?: string[], files?: Record<string, string>, gate?: string, busy?: boolean, after?: string[], exit?: number }> }} */
 function script() {
   try {
     return JSON.parse(fs.readFileSync(path.join(folder, `${name}.json`), "utf8"));
@@ -53,8 +53,9 @@ const streamed = planning && argv[argv.indexOf("--input-format") + 1] === "strea
 /** Answers one planning message with the first plan whose `match` finds the person's words. `images`: how many pictures came with it. */
 function answerPlan(said, images = 0) {
   // The planner's message ends with what the person said; the desk before it names everything else.
+  // `saw` is for a later round: it looks in the whole message, where the results of the steps are.
   const tail = said.slice(-600);
-  const plan = (script().plans ?? []).find((item) => matches(item.match, tail));
+  const plan = (script().plans ?? []).find((item) => (item.saw ? matches(item.saw, said) : matches(item.match, tail)));
   // "$HOME" in a plan is the home the app gave its CLIs: the test's scratch home.
   const structured = JSON.parse(JSON.stringify(plan?.structured ?? { say: "Stand-in answer.", steps: [] }).replaceAll("$HOME", (process.env.HOME ?? "").replace(/["\\]/g, "")));
   log({ mode: "plan", tail: tail.slice(-200), plan: plan?.match ?? null, images });

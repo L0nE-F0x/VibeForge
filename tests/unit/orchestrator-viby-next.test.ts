@@ -44,7 +44,8 @@ function withPlanner(answers: Array<Record<string, unknown>>, opts: Parameters<t
   const calls: Array<{ argv: string[]; cwd: string }> = [];
   ctx.svc.orchestrator.runner = async (argv, cwd): Promise<BrainRun> => {
     calls.push({ argv, cwd });
-    const next = answers.shift() ?? { say: "Done.", steps: [] };
+    // Asked after a job whether that was everything, it is: the script goes on with the next request.
+    const next = (argv.some((arg) => arg.includes("[Those steps have run.")) ? undefined : answers.shift()) ?? { say: "Done.", steps: [] };
     return { code: 0, stdout: JSON.stringify({ text: "", structuredOutput: next }), stderr: "", timedOut: false };
   };
   return { ...ctx, calls };
@@ -130,14 +131,14 @@ describe("Viby next-level capabilities", () => {
     expect(reply?.checks?.[1].details).toContain("app.ts:2:");
     expect(reply?.checks?.[2].details).toContain("2: line 2 needle");
 
-    // Duplicate check guard: repeating an already-run inspect step stops instead of burning another turn
+    // Duplicate check guard: repeating an already-run inspect step isn't run again, and Viby is told once to get on with it
     const dup = withPlanner([
       { say: "One", steps: [{ kind: "inspect", workspace: "shop", prompt: "tree" }] },
       { say: "Repeat", steps: [{ kind: "inspect", workspace: "shop", prompt: "tree" }] },
     ]);
     dup.svc.addWorkspace(repo);
     await dup.svc.orchestratorAsk("loop check");
-    expect(dup.calls).toHaveLength(2);
+    expect(dup.calls).toHaveLength(3);
     expect(dup.svc.orchestratorView().turns.at(-1)?.checks).toHaveLength(1);
 
     // Problems inspection + copy compare
@@ -521,7 +522,7 @@ describe("Viby next-level capabilities", () => {
     await running;
 
     expect(verifyCalls).toBe(2);
-    const doneTurn = ctx.svc.orchestratorView().turns.at(-1)!;
+    const doneTurn = ctx.svc.orchestratorView().turns.find((t) => t.id === planTurn.id)!;
     expect(doneTurn.steps?.[2].state).toBe("done");
     expect(doneTurn.steps?.[2].result).toBe("Passed after 1 fix round.");
     expect(doneTurn.checks?.find((c) => c.kind === "verify")?.summary).toBe("Passed after 1 fix");
@@ -532,7 +533,7 @@ describe("Viby next-level capabilities", () => {
     await ctx.svc.orchestratorAsk("verify again without retries");
     const failPlan = ctx.svc.orchestratorView().turns.at(-1)!;
     await ctx.svc.orchestratorRun(failPlan.id);
-    const failTurn = ctx.svc.orchestratorView().turns.at(-1)!;
+    const failTurn = ctx.svc.orchestratorView().turns.find((t) => t.id === failPlan.id)!;
     expect(failTurn.steps?.[0].state).toBe("failed");
     expect(failTurn.steps?.[0].error).toBe("Verification failed (2): npm test.");
     expect(failTurn.checks?.find((c) => c.kind === "verify")?.summary).toBe("Exit 2");

@@ -169,7 +169,7 @@ describe("Phone companion remote headless orchestration, reconnect continuity, a
         expect(r.autoReply).toBe(true);
         expect(r.watched).toBe(true);
       }
-      expect(payload.turns.at(-1)?.text).toMatch(/Verified:/i);
+      expect(payload.turns.at(-1)?.text).toMatch(/Done:/);
       expect(payload.turns.at(-1)?.text).toMatch(/Started and working:/i);
 
       // 3. ETag returns 304 when unchanged, and updates when autoReply changes!

@@ -66,7 +66,7 @@ describe("the Orchestrator's plans", () => {
     expect(asked).toContain("plan");
     expect(asked).not.toContain("--conversation");
     // Structured output wants every field required: a yes to the waiting plan is false when it isn't one.
-    expect(JSON.parse(asked[asked.indexOf("--json-schema") + 1]).required).toEqual(["say", "steps", "hangup", "confirmWaiting"]);
+    expect(JSON.parse(asked[asked.indexOf("--json-schema") + 1]).required).toEqual(["say", "steps", "remaining", "hangup", "confirmWaiting"]);
     expect(JSON.parse(asked[asked.indexOf("--json-schema") + 1]).properties.steps.items.required).toEqual([
       "kind",
       "engine",
@@ -1166,7 +1166,7 @@ describe("the Orchestrator in the service", () => {
       expect(args).toContain('model_reasoning_effort="ultra"');
     }
     const schemaFile = calls[0][calls[0].indexOf("--output-schema") + 1];
-    expect(JSON.parse(fs.readFileSync(schemaFile, "utf8")).required).toEqual(["say", "steps", "hangup", "confirmWaiting"]);
+    expect(JSON.parse(fs.readFileSync(schemaFile, "utf8")).required).toEqual(["say", "steps", "remaining", "hangup", "confirmWaiting"]);
     expect(calls[1].slice(1, 3)).toEqual(["exec", "resume"]);
     expect(calls[1].slice(-3)).toEqual(["--", "thread-9", expect.stringMatching(/^\(Now: .*\)\nstill there\?$/)]);
     expect(ctx.svc.orchestratorView().turns.map((turn) => turn.text)).toEqual(["hi", "Hello.", "still there?", "Still here."]);

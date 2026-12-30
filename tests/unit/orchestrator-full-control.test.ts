@@ -47,6 +47,10 @@ function withPlanner(answers: Array<Record<string, unknown> | string>, opts: Par
   ctx.host.screen = async () => "All checks passed.\n> ";
   const calls: Array<{ argv: string[]; cwd: string }> = [];
   ctx.svc.orchestrator.runner = async (argv, cwd): Promise<BrainRun> => {
+    // After a job Viby is asked whether that was everything. Here it always was.
+    if (argv.some((arg) => arg.includes("[Those steps have run."))) {
+      return { code: 0, stdout: JSON.stringify({ text: "", structuredOutput: { say: "That's all done.", steps: [], remaining: "" } }), stderr: "", timedOut: false };
+    }
     calls.push({ argv, cwd });
     const next = answers.shift() ?? { say: "", steps: [] };
     const stdout = typeof next === "string" ? next : JSON.stringify({ text: "", structuredOutput: next });

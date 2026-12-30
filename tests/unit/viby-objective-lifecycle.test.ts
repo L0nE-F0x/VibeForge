@@ -113,7 +113,7 @@ describe("Durable VibyObjective lifecycle, continuation, and verified reporting"
 
     // Final report explicitly distinguishes verified synchronous completions from started & working CLIs!
     const finalTurn = view.turns.at(-1)!;
-    expect(finalTurn.text).toMatch(/Verified:/i);
+    expect(finalTurn.text).toMatch(/Done:/);
     expect(finalTurn.text).toMatch(/Started and working:/i);
     expect(finalTurn.text).not.toMatch(/finished its assignment|completed the design spec/i);
 
@@ -179,8 +179,9 @@ describe("Durable VibyObjective lifecycle, continuation, and verified reporting"
       { timeout: 5000 },
     );
 
-    // Continuation MUST have run (2 planner calls, not dropped after round 1!)
-    expect(calls).toHaveLength(2);
+    // Continuation MUST have run (not dropped after round 1!), and the job ends in Viby's own words.
+    expect(calls).toHaveLength(3);
+    expect(svc.orchestratorView().turns.at(-1)?.text).toBe("All verified.");
     expect(svc.listWorkspaces().workspaces.some((w) => w.name === "Harry Potter")).toBe(true);
     expect(svc.listAgents().some((a) => a.name === "HP Art Director")).toBe(true);
     expect(svc.liveForView().some((s) => s.agentId === svc.listAgents().find((a) => a.name === "HP Art Director")!.id)).toBe(true);
@@ -278,7 +279,7 @@ describe("Durable VibyObjective lifecycle, continuation, and verified reporting"
     svc.saveSettings({ orchestrator: { engine: "claude", model: "", mode: "never", terse: true, projectsFolder: w.ctx.home } });
     svc.orchestrator.runner = vi.fn(async (argv: string[]) => {
       calls.push(argv);
-      const next = plans.shift() ?? { say: "All set.", steps: [] };
+      const next = plans.shift() ?? { say: "The watch is on and Codex gets its answers from me.", steps: [] };
       return planOut(next.say, next.steps);
     });
 
@@ -290,9 +291,9 @@ describe("Durable VibyObjective lifecycle, continuation, and verified reporting"
 
     // User presses Go!
     await svc.orchestratorRun(waitingTurn.id);
-    await until(() => !svc.orchestratorView().thinking && svc.orchestrator.crew.statusOf(cli.pty).auto === true);
+    await until(() => !svc.orchestratorView().thinking && svc.orchestratorView().turns.at(-1)?.text === "The watch is on and Codex gets its answers from me.");
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(svc.orchestrator.watch.current()?.allowed).toEqual(["push"]);
     expect(svc.orchestrator.crew.statusOf(cli.pty).auto).toBe(true);
     expect(svc.orchestratorView().objective?.status).toBe("completed");
