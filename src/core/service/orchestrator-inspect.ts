@@ -182,6 +182,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     const windows = driver ? await driver.listWindows().catch(() => []) : [];
     const excludePids = deps.core.listLive().map((s) => s.pid).filter((p): p is number => typeof p === "number" && p > 0);
     const found = discoverExternalSessions({
+      includeFolderHints: true,
       windows,
       engineRows: deps.core.store.readEngineRows(),
       home: deps.core.home,

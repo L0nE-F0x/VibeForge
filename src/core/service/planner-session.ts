@@ -203,14 +203,29 @@ export class PlannerSessionPool {
       onProcessExit,
     };
     let lineBuf = "";
+    let lineBytes = 0;
+    let skipping = false;
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      if (lineBuf.length < MAX_LINE_BYTES) lineBuf += chunk.slice(0, MAX_LINE_BYTES - lineBuf.length);
-      let nl = lineBuf.indexOf("\n");
-      while (nl >= 0) {
-        const line = lineBuf.slice(0, nl).trim();
-        lineBuf = lineBuf.slice(nl + 1);
+      // Drop one oversized event through its delimiter. A full buffer must not wedge later turns.
+      let start = 0;
+      while (start < chunk.length) {
+        const nl = chunk.indexOf("\n", start);
+        if (!skipping) {
+          const part = chunk.slice(start, nl < 0 ? undefined : nl);
+          lineBytes += Buffer.byteLength(part);
+          if (lineBytes <= MAX_LINE_BYTES) lineBuf += part;
+          else {
+            skipping = true;
+            lineBuf = "";
+          }
+        }
+        if (nl < 0) break;
+        const line = lineBuf.trim();
         if (line) entry.onLine?.(line);
-        nl = lineBuf.indexOf("\n");
+        lineBuf = "";
+        lineBytes = 0;
+        skipping = false;
+        start = nl + 1;
       }
     });
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lastReply, sessionLogs, watchReply } from "../../electron/replies.js";
+import { follow, lastReply, newTail, rowsIn, sessionLogs, watchReply } from "../../electron/replies.js";
 import { agyDir, claudeProjectDir, codexDayDir, grokSessionsDir } from "../../src/core/replies.js";
 
 // Temp folders stand in for the CLIs' own log folders; nothing reads the real ones.
@@ -92,6 +92,52 @@ afterEach(() => {
 });
 
 describe("reply watchers", () => {
+  it("retains prompt markers across a single burst longer than the read and history windows", async () => {
+    const log = path.join(tempHome(), "burst.jsonl");
+    const tail = newTail();
+    write(log, "");
+    await follow(log, tail, 256 * 1024);
+    const large = JSON.stringify({ tool: "x".repeat(200_000) }) + "\n";
+    fs.appendFileSync(log, jsonl([{ kind: "prompt" }]) + large.repeat(30) + jsonl([{ kind: "answer" }]));
+    await follow(log, tail, 256 * 1024, (row) => row.kind === "prompt");
+    expect(tail.bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(tail.rows[0].kind).toBe("prompt");
+    expect(tail.rows.at(-1)?.kind).toBe("answer");
+  });
+
+  it("bounds reads between polls and resumes after a huge unfinished tool record", async () => {
+    const log = path.join(tempHome(), "events.jsonl");
+    const tail = newTail();
+    const reads = countReads();
+    const keep = (row: Record<string, unknown>) => row.kind === "prompt";
+    write(log, jsonl([{ kind: "prompt", text: "Review this" }]));
+    await follow(log, tail, 256 * 1024, keep);
+    // A generator writes one enormous tool payload over multiple polls.
+    fs.appendFileSync(log, '{"tool":"');
+    fs.truncateSync(log, 18 * 1024 * 1024);
+    expect(await follow(log, tail, 256 * 1024, keep)).toBe(true);
+    expect(Math.max(...(reads.get(log) ?? []).map((r) => r.length))).toBeLessThanOrEqual(256 * 1024);
+    expect(tail.rest).toHaveLength(0);
+    const before = fs.statSync(log).size;
+    fs.appendFileSync(log, 'tail"}\n{"kind":"answer","text":"Finished"}');
+    await follow(log, tail, 256 * 1024, keep);
+    expect(reads.get(log)?.at(-1)?.position).toBeGreaterThanOrEqual(before);
+    expect(rowsIn(tail).map((r) => r.text)).toEqual(["Review this", "Finished"]);
+  });
+
+  it("keeps UTF-8 intact at slice boundaries and through interrupted appends", async () => {
+    const log = path.join(tempHome(), "events.jsonl");
+    const tail = newTail();
+    const text = "x".repeat(256 * 1024 - 10) + "🦊";
+    const bytes = Buffer.from(jsonl([{ text }, { text: "π" }]));
+    fs.writeFileSync(log, bytes.subarray(0, 256 * 1024));
+    await follow(log, tail, bytes.length);
+    expect(rowsIn(tail)).toHaveLength(0);
+    fs.appendFileSync(log, bytes.subarray(256 * 1024));
+    await follow(log, tail, bytes.length);
+    expect(rowsIn(tail).map((r) => r.text)).toEqual([text, "π"]);
+  });
+
   it("follows a Claude Code log from where each poll stopped", async () => {
     const home = tempHome();
     const cwd = "/work/proj";

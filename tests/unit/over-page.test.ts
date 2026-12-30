@@ -40,7 +40,7 @@ class FakeView {
 }
 
 function setup() {
-  const keys = { with: null as FakeContents | null, saw: (_contents: FakeContents) => undefined as void };
+  const keys = { with: null as FakeContents | null, saw: (_contents: FakeContents): void => undefined };
   const window = new FakeContents(keys);
   const site = new FakeContents(keys);
   const children: FakeView[] = [new FakeView(site)];

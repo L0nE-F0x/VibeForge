@@ -25,7 +25,7 @@ const SKIP_DIRS = new Set([
   "coverage",
 ]);
 
-const DEBOUNCE_MS = 250;
+const BATCH_MS = 250;
 const MAX_BATCH_PATHS = 64;
 
 function shouldIgnoreRel(rel: string): boolean {
@@ -45,7 +45,7 @@ const WATCH_OPTIONS: fs.WatchOptions & { ignore: (rel: string) => boolean } = { 
 /**
  * Lightweight single-root workspace file watcher for FilesPanel live refresh and Viewer hot-reload.
  * Uses Node's built-in `fs.watch` (recursive when supported, with automatic non-recursive fallback),
- * ignores build/VCS noise, debounces bursts, and tears down cleanly on App Lock or quit.
+ * ignores build/VCS noise, batches bursts, and tears down cleanly on App Lock or quit.
  */
 export class FileWatcher {
   private watcher: fs.FSWatcher | null = null;
@@ -66,31 +66,40 @@ export class FileWatcher {
       return;
     }
     this.watchedRoot = clean;
+    let watch: fs.FSWatcher;
     const handle = (_event: string, filename: string | Buffer | null) => {
+      if (this.watcher !== watch) return;
       const rel = typeof filename === "string" ? filename : filename ? filename.toString("utf8") : "";
       const norm = rel.replace(/\\/g, "/").replace(/^\/+/, "");
       if (shouldIgnoreRel(norm)) return;
-      if (this.pending.size < MAX_BATCH_PATHS) this.pending.add(norm);
-      if (this.timer) clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.flush(), DEBOUNCE_MS);
+      // An unknown path means refresh everything. Losing the 65th file silently leaves a
+      // Live preview stale. Start the clock once so a continuous build still delivers edits.
+      if (!this.pending.has("")) {
+        this.pending.add(norm);
+        if (!norm || this.pending.size > MAX_BATCH_PATHS) {
+          this.pending.clear();
+          this.pending.add("");
+        }
+      }
+      if (this.timer) return;
+      this.timer = setTimeout(() => this.flush(), BATCH_MS);
       this.timer.unref?.();
     };
     try {
-      this.watcher = fs.watch(clean, WATCH_OPTIONS, handle);
-      this.watcher.on("error", () => {
-        this.clear();
-      });
+      watch = fs.watch(clean, WATCH_OPTIONS, handle);
     } catch {
       // Fall back to non-recursive root watching if recursive watch hits OS limits (ENOSPC/EMFILE).
       try {
-        this.watcher = fs.watch(clean, handle);
-        this.watcher.on("error", () => {
-          this.clear();
-        });
+        watch = fs.watch(clean, handle);
       } catch {
         this.watchedRoot = null;
+        return;
       }
     }
+    this.watcher = watch;
+    watch.on("error", () => {
+      if (this.watcher === watch) this.clear();
+    });
   }
 
   private flush(): void {

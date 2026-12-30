@@ -55,7 +55,8 @@ interface Slot {
   viewport: DockViewport;
   zoom: number;
   find: { active: number; total: number } | null;
-  webContentsId: number;
+  stopHttpLogs?: () => void;
+  logTimer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -162,12 +163,15 @@ export class Dock {
       viewport: "desktop",
       zoom: 1,
       find: null,
-      webContentsId: wcId,
     };
     const pushLog = (entry: DockLogEntry) => {
-      if (slot.dead || slot.quiet) return;
+      if (slot.dead || slot.quiet || this.activeId !== workspaceId) return;
       slot.logs = [...slot.logs.slice(-(MAX_DOCK_LOGS - 1)), entry];
-      this.publish(workspaceId);
+      // A dev server can print hundreds of errors together. Send one snapshot per burst.
+      slot.logTimer ??= setTimeout(() => {
+        slot.logTimer = undefined;
+        if (this.activeId === workspaceId && slot.logs.length) this.publish(workspaceId);
+      }, 50);
     };
     const dockSession = (contents as {
       session?: GuardableSession & {
@@ -210,11 +214,14 @@ export class Dock {
           });
         }
         listeners.set(wcId, pushLog);
+        // Electron may already have removed view.webContents by the time we detach.
+        slot.stopHttpLogs = () => listeners.delete(wcId);
       }
     }
     guardWebContents(contents);
     if (contents.getUserAgent) contents.setUserAgent?.(plainUserAgent(contents.getUserAgent()));
     contents.on("console-message", (eventOrLevel: unknown, levelArg?: number, messageArg?: string, lineArg?: number, sourceArg?: string) => {
+      if (slot.dead || slot.quiet || this.activeId !== workspaceId) return;
       // Electron 45 emits an Event object `{ level, message, lineNumber, sourceId }`, older versions positional args.
       let levelNum = typeof levelArg === "number" ? levelArg : 0;
       let message = typeof messageArg === "string" ? messageArg : "";
@@ -238,7 +245,7 @@ export class Dock {
       });
     });
     contents.on("found-in-page", (_event, result) => {
-      if (slot.dead) return;
+      if (slot.dead || slot.quiet || this.activeId !== workspaceId) return;
       slot.find = result.matches > 0 ? { active: result.activeMatchOrdinal, total: result.matches } : { active: 0, total: 0 };
       this.publish(workspaceId);
     });
@@ -331,6 +338,9 @@ export class Dock {
   }
 
   private detach(slot: Slot): void {
+    slot.stopHttpLogs?.();
+    slot.stopHttpLogs = undefined;
+    clearTimeout(slot.logTimer);
     const win = this.window();
     if (!win || win.isDestroyed()) return;
     try {
@@ -463,7 +473,10 @@ export class Dock {
   show(bounds: DockBounds, url: string, workspaceId: string): void {
     if (!workspaceId) return;
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return;
-    if (this.activeId && this.activeId !== workspaceId) this.flush(this.activeId);
+    if (this.activeId && this.activeId !== workspaceId) {
+      this.flush(this.activeId);
+      this.clearLogs();
+    }
     this.activeId = workspaceId;
     this.lastShow = { bounds, url, workspaceId };
     for (const [id, slot] of this.slots) {
@@ -517,6 +530,7 @@ export class Dock {
     }
     // No id means the panel is gone (Files, or Code isn't showing). An id keeps reload pointed here.
     this.activeId = workspaceId ?? null;
+    if (!workspaceId) this.clearLogs();
   }
 
   /** The currently visible dock page's WebContents, or null when hidden or closed. */
@@ -680,10 +694,6 @@ export class Dock {
     this.detach(slot);
     const contents = contentsOf(slot);
     if (!contents) return;
-    const dockSession = (contents as { session?: object }).session;
-    if (dockSession && slot.webContentsId >= 0) {
-      httpLogWatchers.get(dockSession)?.delete(slot.webContentsId);
-    }
     try {
       if (contents.isDevToolsOpened()) contents.closeDevTools();
       contents.close({ waitForBeforeUnload: false });

@@ -218,10 +218,14 @@ export class TaskDesk {
   }
 
   async deleteTask(id: string): Promise<Deleted> {
+    if (this.launching.has(id)) throw new Error("Wait for this task to finish starting.");
+    return this.settleCopy(id, () => this.deleteNow(id));
+  }
+
+  private async deleteNow(id: string): Promise<Deleted> {
     const task = this.core.store.getTask(id);
     const file = this.core.store.pathOf("task", id);
     if (!task || !file) throw new Error("That task no longer exists.");
-    if (this.settling.has(id)) throw new Error("Wait for this task's Apply or Discard to finish.");
     if (task.status === "running") await this.stopTask(id);
     this.turns.cancel("task", id);
     // Its copy goes with it, and comes back on Undo; the branch goes once Undo has passed. A copy
@@ -270,8 +274,13 @@ export class TaskDesk {
       return this.launchTask(task, size, continueSession);
     }
     return this.turns.withFolderLock(workspace.path, async () => {
+      const before = this.ready(id);
+      const busy = now || before.shareCheckout || before.isolated ? [] : await this.turns.busyIn(workspace.path);
+      // Git and the folder lock can both take time. A move or reassignment during either wins.
       const current = this.ready(id);
-      const busy = now || current.shareCheckout || current.isolated ? [] : await this.turns.busyIn(workspace.path);
+      if (current.status !== task.status || current.workspaceId !== task.workspaceId || current.agentId !== task.agentId) {
+        throw new Error("The task changed while waiting for its folder. Check it before starting again.");
+      }
       if (busy.length) {
         this.turns.enqueue({
           kind: "task",
@@ -448,11 +457,12 @@ export class TaskDesk {
     if (!task) throw new Error("That task no longer exists.");
     if (status === "running") throw new Error("Use Execute to run a task.");
     if (task.status === "running" && this.taskLive(task)) throw new Error("Stop the task before moving it.");
+    if (this.launching.has(id)) throw new Error("Wait for this task to finish starting.");
     const wasDone = task.status === "done";
-    const next: Task = status === "done"
-      ? { ...(({ queuedOnDeps: _qd, ...rest }) => rest)(task), status, updatedAt: this.core.now().toISOString() }
-      : { ...task, status, updatedAt: this.core.now().toISOString() };
+    const next: Task = { ...task, status, updatedAt: this.core.now().toISOString() };
+    if (status !== "todo") delete next.queuedOnDeps;
     this.core.store.writeTask(next);
+    if (status !== task.status || status === "done") this.turns.cancel("task", id);
     this.core.emit("tasks");
     if (!wasDone && status === "done") this.triggerReadyDownstream(id);
     return this.taskView(next);
@@ -774,16 +784,19 @@ export class TaskDesk {
       // Files left unticked keep the copy, as conflicts and files git ignores do, until it is discarded.
       const left = result.conflicts.length || result.stayed ? [] : await leftInCopy(copy);
       if (left.length) result.left = { folder: copy.path, files: left };
-      const current = this.core.store.getTask(id);
       const markedDone = !result.conflicts.length && !result.stayed && !left.length;
-      if (markedDone) {
-        await removeCopy(copy, this.owner(id));
-        if (current) this.core.store.writeTask({ ...current, copy: null, status: "done", updatedAt: this.core.now().toISOString() });
+      if (markedDone) await removeCopy(copy, this.owner(id));
+      // Keep any edits made while Git was removing the worktree.
+      const current = this.core.store.getTask(id);
+      if (markedDone && current) {
+        const { queuedOnDeps: _qd, ...rest } = current;
+        this.core.store.writeTask({ ...rest, copy: null, status: "done", updatedAt: this.core.now().toISOString() });
+        this.turns.cancel("task", id);
       } else if (current?.copy && path.resolve(current.copy.path) === path.resolve(copy.path)) {
         this.core.store.writeTask({ ...current, copy: { ...current.copy, applied }, updatedAt: this.core.now().toISOString() });
       }
       this.core.emit("tasks");
-      if (markedDone) this.triggerReadyDownstream(id);
+      if (markedDone && current && current.status !== "done") this.triggerReadyDownstream(id);
       if (result.pulled) this.core.emit("workspaces");
       return result;
     });

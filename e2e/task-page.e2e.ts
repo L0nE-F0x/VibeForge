@@ -255,3 +255,25 @@ test("a task's CLI on a permission menu gets no reply by accident, old unsaved e
 
   expect(app.pageErrors).toEqual([]);
 });
+
+test("Mark done on a queued task cancels its Execute", async () => {
+  const app = await launchApp({ standins: { claude: { turns: [{ match: "First", busy: true, gate: "busy" }] } } });
+  const repo = app.repo("shared", { "notes.txt": "one\n" });
+  const { workspaces } = await app.call<{ workspaces: Array<{ id: string }> }>("workspaces.add", repo);
+  const { id: agentId } = await app.call<{ id: string }>("agents.save", { name: "Moss", brief: "Tidy.", engine: "claude", places: [repo] });
+  const save = (title: string) => app.call<{ id: string }>("tasks.save", { title, agentId, workspaceId: workspaces[0].id, isolated: false });
+  const first = await save("First");
+  const second = await save("Handled elsewhere");
+  await app.call("tasks.execute", first.id);
+  await app.waitForGate("busy");
+  expect(await app.call("tasks.execute", second.id)).toMatchObject({ queued: true });
+  await app.go("Tasks");
+  await app.waitFor('!!document.querySelector(".column.is-todo .task-card")', { what: "waiting task" });
+  await app.eval('document.querySelector(".column.is-todo .task-card").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))');
+  await app.click({ role: "menuitem", name: "Mark done" });
+  await app.waitFor('!!document.querySelector(".column.is-done .task-card")', { what: "task marked Done" });
+  expect(await taskOf(app, "Handled elsewhere")).toMatchObject({ waiting: null, status: "done", runIds: [] });
+  app.openGate("busy");
+  await app.waitFor(async () => (await taskOf(app, "First"))?.status === "review", { what: "first task finished" });
+  expect(await taskOf(app, "Handled elsewhere")).toMatchObject({ status: "done", runIds: [] });
+});

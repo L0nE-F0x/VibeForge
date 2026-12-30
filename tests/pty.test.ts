@@ -30,10 +30,10 @@ class Host {
   readonly ready: Promise<Message>;
 
   /** On the Node running the tests, unless told what to run the host on (see hostRuntime). */
-  constructor(runtime?: { command: string; env: NodeJS.ProcessEnv }) {
+  constructor(runtime?: { command: string; env: NodeJS.ProcessEnv; nodeArgs?: string[] }) {
     const env = { ...process.env, PS1: "$ ", HISTFILE: "/dev/null" };
     const { command, env: hostEnv } = runtime ?? { command: process.execPath, env };
-    this.child = spawn(command, [path.join(__dirname, "..", "electron", "pty-host.cjs")], { env: { ...env, ...hostEnv } });
+    this.child = spawn(command, [...(runtime?.nodeArgs ?? []), path.join(__dirname, "..", "electron", "pty-host.cjs")], { env: { ...env, ...hostEnv } });
     const lines = readline.createInterface({ input: this.child.stdout });
     this.lines = lines;
     this.ready = new Promise((resolve) => {
@@ -146,7 +146,7 @@ class Host {
 }
 
 const hosts: Host[] = [];
-async function startHost(runtime?: { command: string; env: NodeJS.ProcessEnv }): Promise<Host> {
+async function startHost(runtime?: { command: string; env: NodeJS.ProcessEnv; nodeArgs?: string[] }): Promise<Host> {
   const host = new Host(runtime);
   hosts.push(host);
   await host.ready;
@@ -613,6 +613,31 @@ describe("pty host", () => {
     await host.request({ op: "resize", ptyId: pty, cols: 1e12, rows: -4 });
     expect(await host.request({ op: "snapshot", ptyId: pty })).toMatchObject({ cols: 1000, rows: 2 });
     await host.request({ op: "kill", ptyId: pty });
+  });
+
+  it("releases the terminal mirror while the last screen is still available", async () => {
+    // Observe the real mirror from a separate Node process. Only keep a weak reference and
+    // collect in a fresh turn after the host has finished closing the session.
+    const probe = `
+      const { Terminal } = require("@xterm/headless");
+      const dispose = Terminal.prototype.dispose;
+      function check(ref, remaining) {
+        global.gc();
+        const released = !ref.deref();
+        if (!released && remaining) return setImmediate(check, ref, remaining - 1);
+        console.log(JSON.stringify({ event: "mirror", released }));
+      }
+      Terminal.prototype.dispose = function () {
+        dispose.call(this);
+        setImmediate(check, new WeakRef(this), 5);
+      };
+      require(process.argv[1]);
+    `;
+    const host = await startHost({ command: process.execPath, env: {}, nodeArgs: ["--expose-gc", "-e", probe] });
+    const ptyId = String((await host.request({ op: "spawn", cwd: tempDir(), argv: ["/bin/sh", "-c", "seq 1 12000"] })).ptyId);
+    await host.until(() => host.events.some((event) => event.event === "mirror"));
+    expect(host.events.find((event) => event.event === "mirror")?.released).toBe(true);
+    expect(await host.screen(ptyId)).toContain("12000");
   });
 
   it("shows a pane that opens just after its terminal ended what it printed (L-51)", async () => {

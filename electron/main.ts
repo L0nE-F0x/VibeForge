@@ -590,7 +590,12 @@ const mainWindow = new MainWindow(ctx, {
   overPage,
   browser,
   security,
-  pageGone: () => void voice.forget(),
+  pageGone: () => {
+    fileWatcher.clear();
+    viewerMedia.clear();
+    dock.hide();
+    void voice.forget();
+  },
 });
 
 const hostLife = new HostLifecycle(ctx, { voice });

@@ -174,7 +174,10 @@ export class MainWindow {
     /** The question about a hung page, while it is up. */
     let hung: AbortController | null = null;
     // Notices wait for the page that loads next.
-    win.webContents.on("did-start-loading", () => {
+    // The Viewer loads HTML and PDF subframes. Only replacing the main document
+    // disconnects the renderer and releases its watches, media and voice session.
+    win.webContents.on("did-start-navigation", (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
       this.parts.overPage?.clear();
       ctx.pageGone();
       this.parts.pageGone?.();
