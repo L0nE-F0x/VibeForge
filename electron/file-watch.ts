@@ -35,6 +35,14 @@ function shouldIgnoreRel(rel: string): boolean {
 }
 
 /**
+ * Skipped folders are left out of the watch itself, not only out of the reports: Node keeps a list of
+ * everything it watches and searches all of it for each deletion, on the main thread, so a build
+ * clearing a large cache under `target` froze the app for minutes. Node versions without `ignore`
+ * disregard it (the handler still filters); Electron's has it, and @types/node 22 does not list it yet.
+ */
+const WATCH_OPTIONS: fs.WatchOptions & { ignore: (rel: string) => boolean } = { recursive: true, ignore: shouldIgnoreRel };
+
+/**
  * Lightweight single-root workspace file watcher for FilesPanel live refresh and Viewer hot-reload.
  * Uses Node's built-in `fs.watch` (recursive when supported, with automatic non-recursive fallback),
  * ignores build/VCS noise, debounces bursts, and tears down cleanly on App Lock or quit.
@@ -68,7 +76,7 @@ export class FileWatcher {
       this.timer.unref?.();
     };
     try {
-      this.watcher = fs.watch(clean, { recursive: true }, handle);
+      this.watcher = fs.watch(clean, WATCH_OPTIONS, handle);
       this.watcher.on("error", () => {
         this.clear();
       });

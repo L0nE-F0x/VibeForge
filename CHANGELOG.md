@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Large build folders no longer freeze VibeForge.** With the **Files** panel or a **Live** preview open, a build deleting a large cache could leave the whole app unresponsive for minutes. Folders such as `target`, `node_modules` and `dist` are now left out of file watching entirely.
+
 ## [4.13.0] - 2026-12-29
 
 A major product and performance overhaul: **Interactive Review Studio** with split/intraline diffs and Routine copy review, **Task Pipelines** with dependencies and checklists, **Workspace Services**, **Side Browser & Viewer error/quote bridges**, live Git-aware **Files** with `Ctrl+P` Quick File Finder and live Viewer reload, **Power Terminals**, a universal **`SKILL.md` Bridge** with agent context budgets, the **`Pi` Local AI harness** and Google Colab GPU notebook, **per-workspace token tracking**, scoped **`Ctrl+K`** and instant **Settings search**, and full **Remote & Phone** diff/launch parity — backed by deep speed and reliability improvements across the entire app.
