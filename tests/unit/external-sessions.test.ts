@@ -1,15 +1,20 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   discoverExternalSessions,
   matchExternalSession,
   quitExternalSession,
+  recoverUnclaimedSessionArgs,
   resolveExternalSessionId,
   resumeArgsForEngine,
   sessionIdFromArgv,
   sessionIdFromOpenFds,
+  systemProcFs,
   type ProcEntry,
   type ProcFs,
 } from "../../src/core/external-sessions.js";
+import { tempDir } from "./fixtures/service-harness.js";
 
 function fakeProcFs(entries: ProcEntry[], extra?: { files?: Record<string, string>; sqlite?: ProcFs["querySqlite"]; mtimes?: Record<string, number>; lists?: Record<string, string[]> }): ProcFs {
   const byPid = new Map(entries.map((e) => [e.pid, e]));
@@ -24,6 +29,49 @@ function fakeProcFs(entries: ProcEntry[], extra?: { files?: Record<string, strin
 }
 
 describe("external-sessions", () => {
+  it("does not treat a Codex sandbox option as a session ID", () => {
+    expect(sessionIdFromArgv(["codex", "-s", "workspace-write"])).toBeNull();
+  });
+
+  it("does not mark a folder's last rollout as the identity of a running terminal", () => {
+    const entries = [
+      { pid: 200, ppid: 1, argv: ["ghostty"], cwd: "/work", startedMs: 10, openFds: [] },
+      { pid: 201, ppid: 200, argv: ["codex"], cwd: "/work", startedMs: 11, openFds: [] },
+    ];
+    const db = path.join(process.env.CODEX_HOME || "/home/u/.codex", "state_5.sqlite");
+    const [session] = discoverExternalSessions({
+      windows: [], engineRows: [{ id: "codex", label: "Codex", bin: "codex", args: [] }],
+      selfPid: 100, home: "/home/u",
+      procFs: fakeProcFs(entries, { mtimes: { [db]: 1200 }, sqlite: () => [{ id: "unrelated-session" }] }),
+    });
+    expect(session).toMatchObject({ exactResume: false, resumeArgs: null });
+  });
+
+  it("reads only the requested header even for a large rollout", () => {
+    const file = path.join(tempDir(), "rollout.jsonl");
+    fs.writeFileSync(file, "metadata\n");
+    fs.truncateSync(file, 8 * 1024 * 1024);
+    expect(systemProcFs().readFile(file, 8)?.length).toBe(8);
+  });
+
+  it("rejects another agent's JSONL preamble during crash recovery, even with a shared prompt", () => {
+    const root = path.join(process.env.CODEX_HOME || "/home/u/.codex", "sessions");
+    const filename = "rollout-session.jsonl";
+    const full = path.join(root, filename);
+    const meta = JSON.stringify({ payload: { id: "agent-session", cwd: "/work" } });
+    const message = JSON.stringify({ text: "# VibeForge run\nAgent: Adam\n\nReview these changes" });
+    const opts = {
+      engineId: "codex", cwd: "/work", startedMs: 1000, home: "/home/u", claimedSessionIds: new Set<string>(),
+      prompt: "Review these changes",
+      procFs: fakeProcFs([], {
+        lists: { [root]: [filename] }, mtimes: { [full]: 1000 }, files: { [full]: meta + "\n" + message },
+      }),
+    };
+    expect(recoverUnclaimedSessionArgs({ ...opts, agentName: "Ada" })).toBeNull();
+    expect(recoverUnclaimedSessionArgs(opts)).toBeNull();
+    expect(recoverUnclaimedSessionArgs({ ...opts, agentName: "Adam" })).toEqual(["resume", "agent-session"]);
+  });
+
   it("builds resume args across supported CLIs", () => {
     expect(resumeArgsForEngine("codex", "abc-12345")).toEqual({ resumeArgs: ["resume", "abc-12345"], exact: true });
     expect(resumeArgsForEngine("codex", null)).toEqual({ resumeArgs: ["resume", "--last"], exact: false });

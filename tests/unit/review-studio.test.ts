@@ -157,6 +157,37 @@ describe("Routine copyDiff, partial apply, cwd targeting, and chat launch option
     return { svc, spawned };
   }
 
+  it("keeps the routine copy exclusively available to Apply until it finishes", async () => {
+    const root = mkTmp("vf-routine-review-");
+    const repo = path.join(root, "repo");
+    fs.mkdirSync(repo);
+    initRepo(repo);
+    const { svc, spawned } = makeService(root);
+    try {
+      const agent = svc.saveAgent({ name: "Builder", engine: "claude", brief: "Test", places: [repo] });
+      const { id } = svc.saveRoutine({
+        name: "Nightly", agentId: agent.id, schedule: { kind: "every", minutes: 60 }, prompt: "Check", isolated: true,
+      });
+      const run = await svc.runRoutineNow(id);
+      if (!("ptyId" in run)) throw new Error("Expected a run");
+      await svc.onPtyExit(run.ptyId, 0, null);
+      fs.writeFileSync(path.join(spawned[0].cwd, "a.txt"), "edited\n");
+
+      // In the same turn, before the first Git operation can resolve.
+      const [apply, second, discard, start, remove] = await Promise.allSettled([
+        svc.applyRoutineCopy(id), svc.applyRoutineCopy(id), svc.discardRoutineCopy(id), svc.runRoutineNow(id), svc.deleteRoutine(id),
+      ]);
+      expect([second, discard, start, remove].map((result) => result.status)).toEqual(Array(4).fill("rejected"));
+      expect(apply).toMatchObject({ status: "fulfilled", value: { files: ["a.txt"] } });
+      expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("edited\n");
+      expect(svc.store.getRoutine(id)?.copy).toBeNull();
+      expect(spawned).toHaveLength(1);
+      expect(await svc.runRoutineNow(id)).toHaveProperty("ptyId");
+    } finally {
+      await svc.close();
+    }
+  });
+
   it("supports routine.cwd selection from agent.places, copyDiff, and partial applyCopy with skip", async () => {
     const root = mkTmp("vf-routine-studio-");
     const repo1 = path.join(root, "repo1");

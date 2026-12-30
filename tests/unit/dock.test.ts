@@ -18,6 +18,7 @@ function makeFakeSession() {
   return {
     emitter,
     handlers,
+    webRequest: { onCompleted: vi.fn() },
     on: (event: string, listener: (...args: unknown[]) => void) => {
       emitter.on(event, listener);
       return emitter;
@@ -40,7 +41,9 @@ function makeFakeSession() {
 const sharedDockSession = makeFakeSession();
 
 /** A page as Electron 45 has it: once destroyed, its view's `webContents` reads as undefined. */
+let nextContentsId = 0;
 class FakeContents extends EventEmitter {
+  readonly id = ++nextContentsId;
   destroyed = false;
   url = "about:blank";
   loads: string[] = [];
@@ -107,6 +110,43 @@ function setup() {
 const bounds = { x: 0, y: 0, width: 800, height: 600 };
 
 describe("the browser dock", () => {
+  it("batches a burst of errors, preserves them under an overlay and stops collecting on hide", () => {
+    vi.useFakeTimers();
+    const { dock, views, states } = setup();
+    try {
+      dock.show(bounds, "https://example.com/", "shop");
+      const page = views[0].page;
+      const warn = (message: string) => page.emit("console-message", { message, level: "warning" });
+      const before = states.length;
+      for (let i = 0; i < 100; i++) warn("message " + i);
+      vi.advanceTimersByTime(200);
+      expect(states.length - before).toBe(1);
+      expect(states.at(-1)?.logs).toHaveLength(30);
+      expect(states.at(-1)?.logs?.at(-1)?.text).toBe("message 99");
+      dock.hide("shop"); // temporarily covered by a menu
+      dock.show(bounds, "https://example.com/", "shop");
+      expect(states.at(-1)?.logs).toHaveLength(30);
+      dock.hide();
+      warn("while hidden");
+      const completed = sharedDockSession.webRequest.onCompleted.mock.calls[0][1];
+      completed({ webContentsId: page.id, statusCode: 500, url: "https://example.com/", method: "GET" });
+      vi.advanceTimersByTime(200);
+      dock.show(bounds, "https://example.com/", "shop");
+      expect(states.at(-1)?.logs).toEqual([]);
+      completed({ webContentsId: page.id, statusCode: 404, url: "https://example.com/", method: "GET" });
+      vi.advanceTimersByTime(200);
+      expect(states.at(-1)?.logs?.[0]?.status).toBe(404);
+      page.destroy();
+      dock.show(bounds, "https://example.com/", "shop");
+      completed({ webContentsId: page.id, statusCode: 403, url: "https://example.com/", method: "GET" });
+      vi.advanceTimersByTime(200);
+      expect(states.at(-1)?.logs).toEqual([]);
+    } finally {
+      dock.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("makes a fresh page after one closes itself, instead of failing until a restart", () => {
     const { dock, views, states, children } = setup();
     dock.show(bounds, "https://example.com/", "shop");

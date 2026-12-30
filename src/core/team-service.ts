@@ -123,6 +123,9 @@ export class TeamService extends ServiceCore {
     if (saved.kind === "task") {
       const task = this.store.getTask(saved.id);
       if (!task) return null;
+      // A crash after writing Done, or an older version, can leave the previous wait behind.
+      // Preserve an explicit re-run queued after completion.
+      if (task.status === "done" && Date.parse(task.updatedAt) > Date.parse(saved.since)) return null;
       return {
         start: () => this.tasks.executeTask(saved.id),
         failed: (message) => this.tasks.notifyStartFailed(task, message),

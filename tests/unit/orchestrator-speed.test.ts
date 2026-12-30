@@ -53,6 +53,28 @@ describe("Viby speed: audio silence trimming and fast command endpointing", () =
 });
 
 describe("Viby speed: warm planner sessions, early-say streaming, and lookahead TTS", () => {
+  it("reads the next result after an oversized stream event", async () => {
+    const dir = tempDir();
+    const script = path.join(dir, "large-event.cjs");
+    fs.writeFileSync(script, `#!${process.execPath}
+process.stdin.once("data", () => {
+  process.stdout.write("x".repeat(4 * 1024 * 1024 + 1) + "\\n" + JSON.stringify({ type: "result", result: "ok" }) + "\\n");
+});
+`, { mode: 0o755 });
+    const pool = new PlannerSessionPool(10_000);
+    try {
+      const result = await pool.runTurn({
+        binPath: script, row: { id: "claude", label: "Claude Code", bin: script, args: [] },
+        opts: { text: "hello", rules: "", sessionId: "test", resume: false },
+        cwd: dir, signal: new AbortController().signal, timeoutMs: 3000,
+      });
+      expect(result?.code).toBe(0);
+      expect(JSON.parse(result?.stdout ?? "{}").result).toBe("ok");
+    } finally {
+      pool.dispose();
+    }
+  });
+
   it("reuses one warm stream-json process across multiple turns and streams early say before exit", async () => {
     const dir = tempDir();
     const pidLog = path.join(dir, "pids.log");

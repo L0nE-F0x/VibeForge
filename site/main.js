@@ -735,7 +735,7 @@ function setupPausing() {
 const CAPTIONS = [
   ["Home", "Pick up where you left off, jump to live sessions, open runs to review, or check upcoming routines."],
   ["Agents", "Open Agents to see runs to review for Arden, Cedar and Ember plus Ember live in Code. Click any live row to jump straight to its pane."],
-  ["Code", "Power terminals (Regex search, command jumping, spatial focus, zoom) beside Workspace Services, live Git-aware Files (Ctrl+P quick jump), Side Browser error capture, and auto-reloading Viewer (Ctrl+Alt+V) with line-range Quote to CLI."],
+  ["Code", "Power terminals (Regex search, command jumping, spatial focus, zoom) beside Workspace Services, live Git-aware Files (Ctrl+P quick jump), Side Browser error capture, and auto-reloading Viewer (Ctrl+Alt+V) with search across pages and line-range Quote to CLI."],
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Claude Code started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
   ["Tasks", "Chain tasks with upstream dependencies and checklists, read what the agent said, and review changes in the Interactive Review Studio (Split/Unified diffs, intraline highlights, range notes, Continue with notes, and selective Apply)."],

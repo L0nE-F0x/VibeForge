@@ -92,6 +92,8 @@ export class RoutineDesk {
   private readonly activeRuns = new Map<string, ActiveRoutineRun>();
   /** Routines being started now: a second Run now, or a due slot coming meanwhile, never starts one twice. */
   private readonly launching = new Set<string>();
+  /** Apply, Discard and deletion all own the same worktree until the last Git operation finishes. */
+  private readonly settling = new Set<string>();
   /** The tick under way. The clock's tick and the one after a resume never decide the same slot twice. */
   private ticking: Promise<TickResult[]> | null = null;
 
@@ -317,7 +319,22 @@ export class RoutineDesk {
     return routine;
   }
 
-  async deleteRoutine(id: string): Promise<Deleted> {
+  private async settleCopy<T>(id: string, change: () => Promise<T>): Promise<T> {
+    if (this.settling.has(id)) throw new Error("Wait for the previous change to this routine's copy to finish.");
+    if (this.launching.has(id)) throw new Error("Wait for this routine to finish starting.");
+    this.settling.add(id);
+    try {
+      return await change();
+    } finally {
+      this.settling.delete(id);
+    }
+  }
+
+  deleteRoutine(id: string): Promise<Deleted> {
+    return this.settleCopy(id, () => this.deleteNow(id));
+  }
+
+  private async deleteNow(id: string): Promise<Deleted> {
     const routine = this.core.store.getRoutine(id);
     const file = this.core.store.pathOf("routine", id);
     if (!routine || !file) throw new Error("That routine no longer exists.");
@@ -374,7 +391,11 @@ export class RoutineDesk {
    * skipping unticked files. A clean apply removes the copy (or nothing to apply); with conflicts,
    * unticked files or ignored files the copy stays, and remembers what came in.
    */
-  async applyCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
+  applyCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
+    return this.settleCopy(id, () => this.applyNow(id, skip));
+  }
+
+  private async applyNow(id: string, skip?: readonly string[]): Promise<ApplyResult> {
     const routine = this.core.store.getRoutine(id);
     if (!routine) throw new Error("That routine no longer exists.");
     if (!routine.copy) throw new Error("This routine has no separate copy.");
@@ -403,7 +424,11 @@ export class RoutineDesk {
   }
 
   /** Throw an isolated routine's copy away, with Undo support. */
-  async discardCopy(id: string): Promise<Deleted> {
+  discardCopy(id: string): Promise<Deleted> {
+    return this.settleCopy(id, () => this.discardNow(id));
+  }
+
+  private async discardNow(id: string): Promise<Deleted> {
     const routine = this.core.store.getRoutine(id);
     if (!routine) throw new Error("That routine no longer exists.");
     if (this.routineStillRunning(id)) throw new Error("Stop the routine before discarding its copy.");
@@ -510,6 +535,11 @@ export class RoutineDesk {
   private async fire(id: string, scheduledAt: string | null, size: TermSize, now = false): Promise<Launched | Queued> {
     // One start of a routine at a time, whoever asks: Run now pressed twice, or a due slot coming
     // while Run now starts it, launches it once. The slot is left for the next tick, which finds it running.
+    if (this.settling.has(id)) {
+      // Leave a due slot for the next tick, just as for a launch already in progress.
+      if (scheduledAt) return { queued: true, behind: [] };
+      throw new Error("Wait for the previous change to this routine's copy to finish.");
+    }
     if (this.launching.has(id)) {
       if (scheduledAt) return { queued: true, behind: [] };
       throw new Error("The previous run of this routine is still going.");

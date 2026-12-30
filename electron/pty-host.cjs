@@ -857,9 +857,12 @@ function finish(session, exitCode, signal) {
  */
 function keepEndedScreen(session) {
   try {
-    const timer = setTimeout(() => ended.delete(session.id), ENDED_KEEP_MS);
+    // Keep only the rendered screen for late attachments. Capturing session in the timeout
+    // also pins its disposed mirror and every scrollback cell for another 30 seconds.
+    const id = session.id;
+    const timer = setTimeout(() => ended.delete(id), ENDED_KEEP_MS);
     timer.unref();
-    ended.set(session.id, {
+    ended.set(id, {
       ansi: liveScreen(session, SCROLLBACK_LINES),
       plain: recentText(session, 160),
       seq: session.seq,

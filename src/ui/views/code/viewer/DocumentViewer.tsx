@@ -4,6 +4,7 @@ import type { FilePreviewData } from "../../../../shared/api.js";
 import { formatBytes } from "../../../../shared/browser.js";
 import {
   buildIsolatedHtmlSrcDoc,
+  formatPreviewJson,
   isJsonFile,
   isTabularFile,
   parseDelimitedTable,
@@ -15,6 +16,11 @@ import { Button, Input, Menu, Notice, Popover, type MenuEntry } from "../../../c
 import { useT } from "../../../i18n/index.js";
 import { useAction, useToast } from "../../../state.js";
 import { isCodingCli } from "../useWorkspacePanes.js";
+
+// A small JSON array or generated log can have hundreds of thousands of very short lines.
+// Keep the whole text searchable, but only build the current page's buttons and token spans.
+const PAGE_LINES = 1000;
+const pageOf = (line: number) => Math.max(0, Math.floor((line - 1) / PAGE_LINES));
 
 function extOf(filePath: string): string {
   const dot = filePath.lastIndexOf(".");
@@ -69,8 +75,9 @@ export function DocumentViewer({
   const isJson = data.kind === "text" && isJsonFile(data.path);
   const tabular = data.kind === "text" ? isTabularFile(data.path) : null;
 
-  // Markdown defaults to rendered unless an explicit `:line` was requested; HTML defaults to isolated preview; JSON/CSV default to structured.
-  const [rawMode, setRawMode] = useState(Boolean(line && data.kind === "markdown"));
+  // A line supplied by a terminal or CLI is always a source line.
+  const [rawMode, setRawMode] = useState(Boolean(line));
+  const [page, setPage] = useState(pageOf(line ?? 1));
   const [wrap, setWrap] = useState(true);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -83,19 +90,14 @@ export function DocumentViewer({
   const findInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setRawMode(Boolean(line && data.kind === "markdown"));
+    setRawMode(Boolean(line));
+    setPage(pageOf(line ?? 1));
     setFindOpen(false);
     setFindQuery("");
     setActiveMatchIdx(0);
     setRangeStart(null);
     setRangeEnd(null);
   }, [data.path, data.kind, line]);
-
-  useEffect(() => {
-    if (line && lineRef.current) {
-      lineRef.current.scrollIntoView({ block: "center" });
-    }
-  }, [line, data, rawMode]);
 
   useEffect(() => {
     if (findOpen) findInputRef.current?.focus();
@@ -110,14 +112,7 @@ export function DocumentViewer({
   );
 
   // ---------------------------------------------------------------- Formatted JSON
-  const formattedJson = useMemo(() => {
-    if (!isJson || rawMode) return null;
-    try {
-      return JSON.stringify(JSON.parse(rawText), null, 2);
-    } catch {
-      return null;
-    }
-  }, [isJson, rawMode, rawText]);
+  const formattedJson = useMemo(() => isJson ? formatPreviewJson(rawText) : null, [isJson, rawText]);
 
   // ---------------------------------------------------------------- CSV / TSV table
   const tableData = useMemo(() => {
@@ -125,7 +120,13 @@ export function DocumentViewer({
     return parseDelimitedTable(rawText, tabular === "tsv" ? "\t" : ",", 500, 60);
   }, [tabular, rawMode, rawText]);
 
-  const displayedText = formattedJson ?? rawText;
+  const displayedText = rawMode ? rawText : formattedJson ?? rawText;
+  useEffect(() => {
+    // The old range may now refer to different lines.
+    setRangeStart(null);
+    setRangeEnd(null);
+    setQuoteAnchor(null);
+  }, [displayedText]);
   const lines = useMemo(() => displayedText.split("\n"), [displayedText]);
   const queryLower = findQuery.trim().toLowerCase();
   const matchedLines = useMemo(() => {
@@ -136,18 +137,35 @@ export function DocumentViewer({
     }
     return nums;
   }, [lines, queryLower]);
-  const matchedLineSet = useMemo(() => new Set(matchedLines), [matchedLines]);
-  const activeMatchLine = matchedLines.length ? matchedLines[((activeMatchIdx % matchedLines.length) + matchedLines.length) % matchedLines.length] : null;
+  const activeMatchLine = matchedLines.length ? matchedLines[activeMatchIdx % matchedLines.length] : null;
+  const moveMatch = (step: number) => {
+    if (!matchedLines.length) return;
+    const next = (activeMatchIdx + step + matchedLines.length) % matchedLines.length;
+    setPage(pageOf(matchedLines[next]));
+    setActiveMatchIdx(next);
+  };
+  const lastPage = pageOf(lines.length);
+  const currentPage = Math.min(page, lastPage);
+  const start = currentPage * PAGE_LINES;
+  const visibleLines = useMemo(() => {
+    const part = lines.slice(start, start + PAGE_LINES);
+    // Dense generated source can have more syntax spans than an entire ordinary file.
+    const highlight = part.reduce((size, text) => size + text.length, 0) <= 64 * 1024;
+    return part.map((text) => ({ text, tokens: highlight ? tokenizeCodeLine(text, ext) : null }));
+  }, [lines, start, ext]);
 
   useEffect(() => {
     setActiveMatchIdx(0);
   }, [queryLower]);
 
   useEffect(() => {
-    if (activeMatchLine && activeMatchRef.current) {
-      activeMatchRef.current.scrollIntoView({ block: "center" });
-    }
-  }, [activeMatchLine, activeMatchIdx]);
+    if (activeMatchLine) setPage(pageOf(activeMatchLine));
+  }, [activeMatchLine, activeMatchIdx, queryLower]);
+
+  useEffect(() => {
+    const target = activeMatchLine ? activeMatchRef.current : lineRef.current;
+    target?.scrollIntoView({ block: "center" });
+  }, [activeMatchLine, activeMatchIdx, currentPage, line, data, rawMode]);
 
   const selMin = rangeStart !== null ? Math.min(rangeStart, rangeEnd ?? rangeStart) : null;
   const selMax = rangeStart !== null ? Math.max(rangeStart, rangeEnd ?? rangeStart) : null;
@@ -238,7 +256,12 @@ export function DocumentViewer({
             variant="ghost"
             icon={rawMode ? (tabular ? Table2 : Eye) : Code2}
             pressed={rawMode}
-            onClick={() => setRawMode((v) => !v)}
+            onClick={() => {
+              setPage(rawMode ? 0 : pageOf(line ?? 1));
+              setFindQuery("");
+              setFindOpen(false);
+              setRawMode((v) => !v);
+            }}
           >
             {rawMode
               ? tabular
@@ -274,6 +297,14 @@ export function DocumentViewer({
         <Button size="sm" variant="ghost" icon={Copy} tip={t("common.copy")} onClick={copyText} />
       </div>
 
+      {showingTextLines && lastPage > 0 && (
+        <div className="viewer-subbar">
+          <Button size="sm" variant="ghost" icon={ChevronUp} title={t("viewer.previousLines")} disabled={!currentPage} onClick={() => setPage(currentPage - 1)} />
+          <span className="viewer-meta-pill mono">{start + 1}–{Math.min(start + PAGE_LINES, lines.length)} / {lines.length}</span>
+          <Button size="sm" variant="ghost" icon={ChevronDown} title={t("viewer.nextLines")} disabled={currentPage === lastPage} onClick={() => setPage(currentPage + 1)} />
+        </div>
+      )}
+
       {findOpen && showingTextLines && (
         <div className="viewer-find-bar">
           <Input
@@ -288,7 +319,7 @@ export function DocumentViewer({
                 setFindQuery("");
               } else if (event.key === "Enter" && matchedLines.length) {
                 event.preventDefault();
-                setActiveMatchIdx((idx) => (idx + (event.shiftKey ? -1 : 1) + matchedLines.length) % matchedLines.length);
+                moveMatch(event.shiftKey ? -1 : 1);
               }
             }}
           />
@@ -303,7 +334,7 @@ export function DocumentViewer({
             icon={ChevronUp}
             disabled={!matchedLines.length}
             title={t("terminal.findPrev")}
-            onClick={() => setActiveMatchIdx((idx) => (idx - 1 + matchedLines.length) % matchedLines.length)}
+            onClick={() => moveMatch(-1)}
           />
           <Button
             size="sm"
@@ -311,7 +342,7 @@ export function DocumentViewer({
             icon={ChevronDown}
             disabled={!matchedLines.length}
             title={t("terminal.findNext")}
-            onClick={() => setActiveMatchIdx((idx) => (idx + 1) % matchedLines.length)}
+            onClick={() => moveMatch(1)}
           />
           <Button
             size="sm"
@@ -416,15 +447,14 @@ export function DocumentViewer({
           </div>
         </div>
       ) : (
-        <div className="viewer-scroll">
+        <div className="viewer-scroll" key={currentPage}>
           <div className={`preview-text mono selectable${wrap ? "" : " is-nowrap"}`} data-testid="viewer-code-text">
-            {lines.map((content, idx) => {
-              const num = idx + 1;
+            {visibleLines.map(({ text, tokens }, idx) => {
+              const num = start + idx + 1;
               const activeLine = Boolean(line && num === line);
-              const matched = matchedLineSet.has(num);
+              const matched = Boolean(queryLower && text.toLowerCase().includes(queryLower));
               const isCurrentMatch = activeMatchLine === num;
               const inRange = selMin !== null && selMax !== null && num >= selMin && num <= selMax;
-              const tokens = tokenizeCodeLine(content, ext);
               return (
                 <div
                   key={num}
@@ -446,11 +476,11 @@ export function DocumentViewer({
                     {num}
                   </button>
                   <span className="preview-code">
-                    {tokens.map((tok, ti) => (
+                    {tokens ? tokens.map((tok, ti) => (
                       <span key={ti} className={tok.kind === "plain" ? undefined : `tok-${tok.kind}`}>
                         {tok.text}
                       </span>
-                    ))}
+                    )) : text || " "}
                   </span>
                 </div>
               );

@@ -138,6 +138,8 @@ export function PreviewPanel({
   const [loading, setLoading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [liveReload, setLiveReload] = useState(true);
+  const [liveChange, setLiveChange] = useState({ path: "", revision: 0 });
+  const revision = liveChange.path === filePath ? liveChange.revision : 0;
   const [context, setContext] = useState<ViewerContextData | null>(null);
   const [recentEmpty, setRecentEmpty] = useState<ViewerArtifact[]>([]);
   const [stripScope, setStripScope] = useState<StripScope>("related");
@@ -145,21 +147,28 @@ export function PreviewPanel({
   const [dragOver, setDragOver] = useState(false);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
 
-  // Load the active file's preview metadata / bounded text / streaming `vf-viewer://` URL.
+  // Keep the current view in place during a Live refresh. Only manual loads show the spinner.
+  useEffect(() => {
+    setLoading(Boolean(filePath));
+    setError(null);
+  }, [filePath, refreshKey]);
+
+  // One reader for manual and live changes. A slower, older result must never win.
   useEffect(() => {
     if (!filePath) {
       setData(null);
-      setError(null);
-      setLoading(false);
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     void call("files.readPreview", filePath).then(
       (next) => {
         if (cancelled) return;
-        setData(next);
+        // The media token is stable for the same path. Make Chromium load new bytes even
+        // when the generator preserves the file size and modification time.
+        setData(next.mediaUrl && (revision || refreshKey)
+          ? { ...next, mediaUrl: next.mediaUrl + "?revision=" + revision + "-" + refreshKey }
+          : next);
+        setError(null);
         setLoading(false);
       },
       (err: unknown) => {
@@ -172,39 +181,39 @@ export function PreviewPanel({
     return () => {
       cancelled = true;
     };
-  }, [filePath, refreshKey]);
+  }, [filePath, refreshKey, revision]);
 
-  // Silent hot-reload when Live mode is active and the watched workspace reports an edit to the open file.
+  // Switching siblings changes the listener's target, not the recursive workspace watch.
+  const normRoot = workspaceRoot.replace(/\/+$/, "");
+  const relTarget = filePath?.startsWith(`${normRoot}/`) ? filePath.slice(normRoot.length + 1) : null;
+  const watchRoot = liveReload && relTarget ? workspaceRoot : null;
   useEffect(() => {
-    if (!liveReload || !filePath) return;
-    let alive = true;
+    if (!watchRoot) return;
+    void call("files.watch", watchRoot).catch(() => undefined);
+    return () => {
+      void call("files.watch", null).catch(() => undefined);
+    };
+  }, [watchRoot]);
+
+  useEffect(() => {
+    if (!watchRoot || !filePath || !relTarget) return;
     let timer = 0;
-    const normRoot = workspaceRoot.replace(/\/+$/, "");
-    const relTarget = filePath.startsWith(`${normRoot}/`) ? filePath.slice(normRoot.length + 1) : null;
-    if (relTarget) void call("files.watch", workspaceRoot).catch(() => undefined);
     const off = on("files-changed", (event) => {
       if (event.root.replace(/\/+$/, "") !== normRoot) return;
-      if (relTarget && event.paths.length > 0 && !event.paths.some((p) => !p || p === relTarget || relTarget.endsWith(`/${p}`))) {
+      if (event.paths.length && !event.paths.some((p) => !p || p === relTarget || relTarget.startsWith(p + "/"))) {
         return;
       }
-      window.clearTimeout(timer);
+      if (timer) return;
       timer = window.setTimeout(() => {
-        void call("files.readPreview", filePath)
-          .then((next) => {
-            if (alive) {
-              setData(next);
-              setError(null);
-            }
-          })
-          .catch(() => undefined);
+        timer = 0;
+        setLiveChange((previous) => ({ path: filePath, revision: previous.revision + 1 }));
       }, 200);
     });
     return () => {
-      alive = false;
       window.clearTimeout(timer);
       off();
     };
-  }, [liveReload, filePath, workspaceRoot]);
+  }, [watchRoot, normRoot, filePath, relTarget]);
 
   // Load sibling files + recent workspace outputs when viewing a file, or populate the empty state.
   useEffect(() => {

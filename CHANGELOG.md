@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.13.2] - 2026-12-30
+
+### Fixed
+
+- Short-lived terminals release scrollback memory sooner. A pane that opens just after a command exits still shows its final screen.
+- **Mark done** removes a waiting task from the queue and keeps you on the board. Applying a task or routine copy also prevents a second review action or a new run from racing it.
+- The **Viewer** pages through long files and avoids expanding deeply nested JSON into a huge preview. **Find** and line selection work across pages. **Source** switches back to **Formatted**, and line links go to the original source.
+- **Live** previews refresh when a generator replaces an image at the same path, including during a burst of file changes. Turning off **Live** releases the file watch. The side browser batches errors and stops collecting them when hidden.
+- Viby keeps an external terminal open if it cannot verify which conversation to resume. Crash recovery distinguishes agents with similar names, and session discovery reads only the start of large logs.
+- A large event from a Claude planner no longer prevents Viby from receiving the next reply.
+
 ## [4.13.1] - 2026-12-30
 
 ### Fixed
@@ -2472,7 +2483,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.13.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.13.2...HEAD
+[4.13.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.2
 [4.13.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.1
 [4.13.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.0
 [4.12.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.12.0

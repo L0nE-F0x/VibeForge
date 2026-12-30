@@ -317,7 +317,10 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
         event.preventDefault();
         setMenuAnchor(event.currentTarget);
       }}
-      onClick={onOpen}
+      onClick={(event) => {
+        // Menu items live in a portal. Their clicks still bubble through the React card.
+        if (event.currentTarget.contains(event.target as Node)) onOpen();
+      }}
     >
       <div className="task-card-top">
         {picking && <PickMark picked={Boolean(picked)} />}

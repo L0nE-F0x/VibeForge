@@ -20,6 +20,7 @@ import { classifyStepRisk, isReadOnlyStep } from "../../src/shared/orchestrator-
 import type { OrchestratorStep, PlanContext } from "../../src/shared/orchestrator.js";
 import {
   buildIsolatedHtmlSrcDoc,
+  formatPreviewJson,
   isJsonFile,
   isSvgFile,
   isTabularFile,
@@ -110,6 +111,11 @@ function buildMinimalGlb(): Uint8Array {
 }
 
 describe("viewer shared helpers", () => {
+  it("bounds indentation before expanding compact JSON in the Viewer", () => {
+    expect(formatPreviewJson("[1,2]")).toBe(JSON.stringify([1, 2], null, 2));
+    expect(formatPreviewJson("[".repeat(256) + "1,".repeat(5000) + "0" + "]".repeat(256))).toBeNull();
+    expect(formatPreviewJson("{")).toBeNull();
+  });
   it("normalizes kind filters, detects structured extensions, and formats badges", () => {
     expect(normalizeViewerKindFilter("photo")).toBe("image");
     expect(normalizeViewerKindFilter("clip")).toBe("video");

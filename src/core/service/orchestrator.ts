@@ -25,7 +25,7 @@ import { appendVibyMemory } from "../../shared/memory.js";
 import { detectConversationLock } from "../../shared/orchestrator-intel.js";
 import { classifyPlanRisk, givesWatchLeave, isComputerInputStep } from "../../shared/orchestrator-risk.js";
 import { clampCommandTimeout, CommandRunner, trimCommandOutput } from "../command-runner.js";
-import { discoverExternalSessions, matchExternalSession, quitExternalSession, resolveExternalSessionId, resumeArgsForEngine, systemProcFs } from "../external-sessions.js";
+import { discoverExternalSessions, matchExternalSession, quitExternalSession } from "../external-sessions.js";
 import { buildAcknowledgmentText, buildAutoReportPrompt, buildVerifiedExecutionReport, distillCliReply, needsModelSummary, shouldOverridePlannerSay } from "./orchestrator-report.js";
 import type { VibyObjective } from "../../shared/orchestrator-objective.js";
 import { formatRambleForViby, isRambleTargetKind, RAMBLE_INBOX_CAP, type RambleItem } from "../../shared/rambles.js";
@@ -7600,25 +7600,23 @@ export class OrchestratorDesk {
     }
     const row = engineRows.find((e) => e.id === match.engineId);
     if (!row) throw new Error(`The CLI "${match.engineId}" is not configured in VibeForge.`);
-    const preSessionId = match.sessionId;
+    const { sessionId, resumeArgs } = match;
+    if (
+      !match.exactResume ||
+      !sessionId ||
+      !resumeArgs ||
+      this.core.isSessionIdHeldByLivePeer(sessionId) ||
+      sessions.some((other) => other !== match && other.sessionId === sessionId)
+    ) {
+      throw new Error(`I could not confirm a unique session ID for ${match.engineLabel}. I left the terminal open.`);
+    }
+    if (this.runEpoch !== epoch) throw new Error("That plan is gone.");
     await quitExternalSession(match);
     if (this.runEpoch !== epoch) throw new Error("That plan is gone.");
-    const postSessionId =
-      preSessionId ??
-      resolveExternalSessionId(
-        match.engineId,
-        { pid: match.pid, ppid: 0, argv: match.argv, cwd: match.cwd, startedMs: match.startedMs, openFds: [] },
-        home,
-        systemProcFs(),
-      );
-    const resumed = resumeArgsForEngine(match.engineId, postSessionId, row.continueArgs);
-    if (!resumed.resumeArgs) {
-      throw new Error(`${match.engineLabel} exited cleanly, but no resumable session ID was found.`);
-    }
     const launched = await this.workspaces.startEngine({
       workspaceId: workspace.id,
       engineId: match.engineId,
-      resumeArgs: resumed.resumeArgs,
+      resumeArgs,
       orchestrated: true,
       ...START_SIZE,
     });
@@ -7627,7 +7625,7 @@ export class OrchestratorDesk {
     step.runId = launched.runId;
     step.openedWorkspaceId = workspace.id;
     substitutePlannedId(turn.steps, plannedId(step.id), launched.ptyId);
-    step.result = `Moved ${match.engineLabel}${postSessionId ? ` (${postSessionId.slice(0, 8)}…)` : ""} into ${workspace.name}.`;
+    step.result = `Moved ${match.engineLabel} (${sessionId.slice(0, 8)}…) into ${workspace.name}.`;
     if (this.runEpoch === epoch && (step.autoReply === true || parseOptions(step.options).bool("autoReply") === true)) {
       const autoRes = this.crew.setAutoReply(launched.ptyId, true);
       step.result += autoRes.ok

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import * as external from "../../src/core/external-sessions.js";
 import { HumanOverrideError, type ComputerUseDriver } from "../../src/core/computer-use.js";
 import {
   findRunningMatches,
@@ -974,13 +975,24 @@ describe("Headless entity steps, inspect handlers, and service orchestrator cove
     ac.abort();
     await internal.waitVerifyPoll(50, ac.signal);
 
-    // carryOutAdoptStep no-match error branches (with target and empty target)
+    // Do not inspect or signal any actual external terminal.
+    const discover = vi.spyOn(external, "discoverExternalSessions").mockReturnValue([]);
+    const quit = vi.spyOn(external, "quitExternalSession").mockResolvedValue({ exited: true, signal: "SIGTERM" });
     await expect(internal.carryOutAdoptStep(makeTurn(), makeStep({ kind: "adopt", target: "nonexistent-external-cli-xyz" }), 0)).rejects.toThrow(
       /No matching external CLI session found for/i,
     );
     await expect(internal.carryOutAdoptStep(makeTurn(), makeStep({ kind: "adopt", target: "" }), 0)).rejects.toThrow(
       /No matching external CLI session found\./i,
     );
+    discover.mockReturnValue([{
+      id: "ext-201", pid: 201, pidsToWatch: [201], engineLabel: "Codex", engineId: "codex",
+      cwd: wsDir, argv: ["codex"], startedMs: 1234, sessionId: null, resumeArgs: ["resume", "--last"], exactResume: false,
+    }]);
+    await expect(internal.carryOutAdoptStep(makeTurn(), makeStep({ kind: "adopt", workspaceId: ws.id }), 0))
+      .rejects.toThrow(/left the terminal open/);
+    expect(quit).not.toHaveBeenCalled();
+    discover.mockRestore();
+    quit.mockRestore();
     expect(live.ptyId).toBeTruthy();
   });
 });

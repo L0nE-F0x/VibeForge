@@ -58,7 +58,7 @@ export interface ProcFs {
   listPids(): number[];
   readEntry(pid: number): ProcEntry | null;
   readDir(dir: string): string[];
-  readFile(file: string): string | null;
+  readFile(file: string, maxBytes: number): string | null;
   statMtimeMs(file: string): number | null;
   /** Optional synchronous read-only sqlite query returning matching rows. */
   querySqlite?(dbPath: string, sql: string, params: readonly string[]): Array<Record<string, unknown>>;
@@ -76,6 +76,7 @@ export interface ExternalCliSession {
   sessionId: string | null;
   resumeArgs: string[] | null;
   exactResume: boolean;
+  folderHint?: string;
   window?: {
     address: string;
     class: string;
@@ -169,13 +170,7 @@ export function systemProcFs(): ProcFs {
         return [];
       }
     },
-    readFile: (file: string) => {
-      try {
-        return fs.readFileSync(file, "utf8");
-      } catch {
-        return null;
-      }
-    },
+    readFile: (file, maxBytes) => readBoundedHead(file, maxBytes),
     statMtimeMs: (file: string) => {
       try {
         return fs.statSync(file).mtimeMs;
@@ -236,9 +231,15 @@ export function resumeArgsForEngine(
 }
 
 /** Reads an explicit session ID directly from a CLI's argv (e.g. `codex resume <id>`, `claude --resume <id>`). */
-export function sessionIdFromArgv(argv: readonly string[]): string | null {
+export function sessionIdFromArgv(argv: readonly string[], engineId?: string): string | null {
+  const codex = normalizeEngineFamily(engineId ?? argv[0] ?? "") === "codex";
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--") break;
+    if (codex && arg === "-s") {
+      i += 1; // Codex -s selects a sandbox policy, not a session.
+      continue;
+    }
     const eq = /^--(?:resume|session|conversation)=(.+)$/.exec(arg);
     if (eq && SESSION_ID_RE.test(eq[1])) return eq[1];
     if (/^(?:--resume|--session|--conversation|-S|-s|-r)$/.test(arg)) {
@@ -301,7 +302,7 @@ function readCodexSessionFromDisk(cwd: string, startedMs: number, home: string, 
       if (!name.startsWith("rollout-") || !name.endsWith(".jsonl")) continue;
       const mtimeMs = procFs.statMtimeMs(full);
       if (mtimeMs === null || (startedMs > 0 && mtimeMs < startedMs - 10_000)) continue;
-      const head = procFs.readFile(full);
+      const head = procFs.readFile(full, 320 * 1024);
       if (!head) continue;
       const firstLine = head.split("\n", 1)[0];
       try {
@@ -375,7 +376,7 @@ function readCopilotSessionFromDisk(cwd: string, startedMs: number, home: string
   for (const name of procFs.readDir(root)) {
     if (!SESSION_ID_RE.test(name)) continue;
     const dir = path.join(root, name);
-    const meta = procFs.readFile(path.join(dir, "workspace.yaml"));
+    const meta = procFs.readFile(path.join(dir, "workspace.yaml"), 16 * 1024);
     if (meta && !meta.includes(path.resolve(cwd))) continue;
     const mtimeMs = procFs.statMtimeMs(path.join(dir, "events.jsonl")) ?? procFs.statMtimeMs(dir);
     if (mtimeMs === null || (startedMs > 0 && mtimeMs < startedMs - 10_000)) continue;
@@ -392,7 +393,7 @@ export function resolveExternalSessionId(
   home: string,
   procFs: ProcFs,
 ): string | null {
-  const fromArgv = sessionIdFromArgv(entry.argv);
+  const fromArgv = sessionIdFromArgv(entry.argv, engineId);
   if (fromArgv) return fromArgv;
   const fromFds = sessionIdFromOpenFds(engineId, entry.openFds);
   if (fromFds) return fromFds;
@@ -428,6 +429,8 @@ export function discoverExternalSessions(opts: {
   home?: string;
   excludePids?: readonly number[];
   selfPid?: number;
+  /** Inspection can show a possible folder match. It must never authorize moving a process. */
+  includeFolderHints?: boolean;
   procFs?: ProcFs;
 }): ExternalCliSession[] {
   const procFs = opts.procFs ?? systemProcFs();
@@ -501,10 +504,21 @@ export function discoverExternalSessions(opts: {
       }
     }
     const row = opts.engineRows.find((r) => r.id === info.engineId);
-    const sessionId =
-      resolveExternalSessionId(info.engineId, primary, home, procFs) ??
-      (primary.pid !== info.entry.pid ? resolveExternalSessionId(info.engineId, info.entry, home, procFs) : null);
-    const { resumeArgs, exact } = resumeArgsForEngine(info.engineId, sessionId, row?.continueArgs);
+    // A folder's newest conversation may belong to a different CLI, even in another terminal.
+    // Require agreement across the wrapper and child before quitting either of them.
+    const ids = new Set<string>();
+    for (const pid of pidsToWatch) {
+      const entry = matched.get(pid)!.entry;
+      const argId = sessionIdFromArgv(entry.argv, info.engineId);
+      if (argId) ids.add(argId);
+      for (const fd of entry.openFds) {
+        const fileId = sessionIdFromOpenFds(info.engineId, [fd], row?.bin);
+        if (fileId) ids.add(fileId);
+      }
+    }
+    const sessionId = ids.size === 1 ? [...ids][0] : null;
+    const { resumeArgs, exact } = resumeArgsForEngine(info.engineId, sessionId, row?.continueArgs, row?.bin);
+    const hint = opts.includeFolderHints && !ids.size ? resolveExternalSessionId(info.engineId, primary, home, procFs) : null;
     results.push({
       id: `ext-${primary.pid}`,
       pid: primary.pid,
@@ -515,8 +529,9 @@ export function discoverExternalSessions(opts: {
       argv: primary.argv,
       startedMs: primary.startedMs || info.entry.startedMs,
       sessionId,
-      resumeArgs,
+      resumeArgs: exact ? resumeArgs : null,
       exactResume: exact,
+      ...(hint ? { folderHint: hint } : {}),
       ...(info.window
         ? {
             window: {
@@ -633,7 +648,8 @@ export function formatExternalSessionLine(session: ExternalCliSession): string {
   const where = session.window
     ? `in "${session.window.title || session.window.class}" [${session.window.class}] ws=${session.window.workspace || "?"}`
     : `pid ${session.pid}`;
-  const sid = session.sessionId ? `session ${session.sessionId}` : "session id unknown (will use --continue/last)";
+  const sid = session.sessionId ? `session ${session.sessionId}` : "session ID uncertain, leave open" +
+    (session.folderHint ? " (possible folder match " + session.folderHint + ")" : "");
   return `- ${session.engineLabel} (${session.engineId}) ${where} · folder ${session.cwd || "unknown"} · ${sid}`;
 }
 
@@ -689,7 +705,7 @@ export function resolveProcessSessionId(opts: {
   for (const pid of ordered) {
     const entry = entries.get(pid);
     if (!entry) continue;
-    const fromArgv = sessionIdFromArgv(entry.argv);
+    const fromArgv = sessionIdFromArgv(entry.argv, normalizeEngineFamily(opts.engineId, opts.engineBin));
     if (fromArgv) return fromArgv;
   }
   return null;
@@ -701,7 +717,7 @@ function squashForMatch(text: string): string {
 
 function readBoundedHead(file: string, maxBytes: number, procFs?: ProcFs): string | null {
   if (procFs) {
-    const full = procFs.readFile(file);
+    const full = procFs.readFile(file, maxBytes);
     return full ? full.slice(0, maxBytes) : null;
   }
   let fd: number | null = null;
@@ -724,7 +740,7 @@ function readBoundedHead(file: string, maxBytes: number, procFs?: ProcFs): strin
   }
 }
 
-const PREAMBLE_AGENT_RE = /(?:^|\r?\n|\\r?\\n)Agent:\s*([^\r\n\\"]+)/;
+const PREAMBLE_AGENT_RE = /(?:^|\r?\n|(?:\\r)?\\n)Agent:\s*([^\r\n\\"]+)/;
 
 function evaluateSessionCandidate(
   rawHead: string,

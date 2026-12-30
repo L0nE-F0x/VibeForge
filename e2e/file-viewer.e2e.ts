@@ -219,6 +219,11 @@ test("displays generated artifacts via vibeforge show and Viby, supports zoom/ex
   );
   expect(await app.text('[data-testid="viewer-pager-count"]')).toBe("1/2");
   expect(await app.eval<string>('document.querySelector(".viewer-image-canvas")?.getAttribute("src") ?? ""')).toMatch(/^vf-viewer:\/\/media\//);
+  // Replacing bytes at the same path must refresh a streamed image, even though the token is reused.
+  fs.writeFileSync(pngA, makePng(620, 380, [22, 146, 172]));
+  await app.waitFor('document.querySelector("[data-testid=viewer-image-dims]")?.textContent === "620×380"', {
+    what: "Live refresh of a regenerated image",
+  });
   // Image must stay centered inside the stage (even when natural width exceeds the docked panel).
   const centerDelta = await app.eval<number>(`(() => {
     const stage = document.querySelector("[data-testid=viewer-image-stage]").getBoundingClientRect();
@@ -319,6 +324,11 @@ test("displays generated artifacts via vibeforge show and Viby, supports zoom/ex
   expect(await app.eval<string>('document.querySelector("[data-testid=viewer-html-frame]")?.getAttribute("sandbox")')).toBe("");
   expect(await app.eval<boolean>("Boolean(window.__VF_HTML_XSS)")).toBe(false);
 
+  fs.writeFileSync(htmlFile, "<html><body><h1>Replacement Card</h1></body></html>");
+  await app.waitFor('document.querySelector("[data-testid=viewer-html-frame]")?.srcdoc.includes("Replacement Card")', {
+    what: "HTML subframe navigation keeps the Live watch",
+  });
+
   // CSV table
   await app.call("pty.write", ptyId, "vibeforge show docs/metrics.csv\r");
   await app.waitFor('Boolean(document.querySelector("[data-testid=viewer-csv-table]")?.textContent?.includes("Neon"))', {
@@ -329,6 +339,13 @@ test("displays generated artifacts via vibeforge show and Viby, supports zoom/ex
   await app.call("pty.write", ptyId, "vibeforge show docs/config.json\r");
   await app.waitFor('Boolean(document.querySelector("[data-testid=viewer-code-text]")?.textContent?.includes("fullscreen"))', {
     what: "Formatted JSON rendered",
+  });
+
+  // Source links refer to the original file, including lines beyond the first page.
+  fs.writeFileSync(path.join(docs, "source.json"), "[\n" + "1,\n".repeat(1000) + "1234\n]");
+  await app.call("pty.write", ptyId, "vibeforge show docs/source.json --line 1002\r");
+  await app.waitFor('document.querySelector(".preview-line.is-target .preview-ln")?.textContent === "1002" && document.querySelector(".preview-line.is-target .preview-code")?.textContent === "1234"', {
+    what: "targeted source line on a later page",
   });
 
   // 3D STL model
@@ -370,4 +387,42 @@ test("displays generated artifacts via vibeforge show and Viby, supports zoom/ex
   const lastReply = vibyView.turns.at(-1)?.reply ?? vibyView.turns.at(-1)?.text ?? "";
   expect(lastReply).toContain("fresh-hero.png");
   expect(app.blockedRequests).toEqual([]);
+});
+
+test("a large JSON preview keeps a small page of lines, searches across pages and releases its file watch", async () => {
+  const app = await launchApp({ mainProcess: true });
+  const rows = Array.from({ length: 6000 }, (_, i) => "item-" + i);
+  const repo = app.repo("large-preview", { "events.json": JSON.stringify(rows) });
+  await app.call("workspaces.add", repo);
+  await app.go("Code");
+  await app.main('(() => { const handlers = require("electron").ipcMain._invokeHandlers; const call = handlers.get("vf:call"); handlers.set("vf:call", (event, method, ...args) => { if (method === "files.watch") globalThis.watchRoot = args[0]; return call(event, method, ...args); }); return true; })()');
+  await app.key("Ctrl+p");
+  await app.waitFor('document.querySelector("[data-testid=quick-file-modal] input") === document.activeElement && !!document.activeElement', { what: "file search focus" });
+  await app.insertText("events.json");
+  await app.waitFor('document.querySelector(".quick-file-row.is-selected")?.innerText.includes("events.json")', { what: "events.json selected" });
+  await app.key("Enter");
+  await app.waitFor('document.querySelector(".preview-line")?.textContent.includes("[")', { what: "JSON preview" });
+  const count = () => app.eval<number>('document.querySelectorAll(".preview-line").length');
+  expect(await count()).toBeLessThanOrEqual(1000);
+  await app.click({ name: "1", role: "button", within: ".viewer-doc-wrap" });
+  await app.click({ name: "Next lines", role: "button" });
+  await app.waitFor('document.querySelector(".preview-ln")?.textContent === "1001"', { what: "the next block of lines" });
+  await app.eval('document.querySelector(".preview-ln").dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }))');
+  await app.waitFor('document.querySelector(".viewer-doc-wrap .chip.accent")?.textContent === "L1-1001"', { what: "range across pages" });
+  await app.click({ name: "Find…", role: "button", within: ".viewer-doc-wrap" });
+  await app.waitFor('document.activeElement.matches(".viewer-find-bar input")', { what: "find focus" });
+  await app.insertText("item-5999");
+  await app.waitFor('document.querySelector(".preview-line.is-current-match .preview-ln")?.textContent === "6001"', { what: "match on the last page" });
+  await app.click({ name: "Previous lines", role: "button" });
+  await app.click({ name: "Next match", role: "button", within: ".viewer-doc-wrap" });
+  await app.waitFor('document.querySelector(".preview-line.is-current-match .preview-ln")?.textContent === "6001"', { what: "find returns to a single match" });
+  await app.eval('document.querySelector(".viewer-find-bar input").focus()');
+  await app.key("Escape");
+  await app.click({ name: "Source", role: "button", within: ".viewer-doc-wrap" });
+  await app.waitFor(async () => (await count()) === 1, { what: "one line of JSON source" });
+  await app.click({ name: "Formatted", role: "button", within: ".viewer-doc-wrap" });
+  await app.waitFor(async () => (await count()) > 1, { what: "formatted JSON restored" });
+  await app.waitFor(async () => (await app.main("globalThis.watchRoot")) === repo, { what: "live file watch" });
+  await app.click({ name: "Live", role: "button", within: "[data-testid=viewer-panel]" });
+  await app.waitFor(async () => (await app.main("globalThis.watchRoot")) === null, { what: "watch released when Live is off" });
 });

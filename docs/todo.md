@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.13.1, 2026-12-30, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.13.2, 2026-12-30, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,12 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [x] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: reply lookup now checks both startup `run.cwd` and live `programCwd`.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.13.2
+
+- [x] Release closed terminal buffers, bound Viewer rendering and session log reads, and stop background browser error capture.
+- [x] Cancel queued tasks on completion and serialize changes to a review copy.
+- [x] Keep uncertain external sessions open, distinguish agent preambles during recovery and read past oversized planner events.
 
 ## Shipped in 4.13.1
 

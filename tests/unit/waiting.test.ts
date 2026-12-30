@@ -66,6 +66,43 @@ describe("waiting for a folder across a restart", () => {
     next.svc.close();
   });
 
+  it("cancels a waiting Execute when the user marks the task Done, including across restart", async () => {
+    const time = clock();
+    const ctx = setup({ now: time.now });
+    const agent = await agentIn(ctx);
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    const busy = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "argy" });
+    ctx.svc.onPtyActivity(busy.ptyId, true);
+    const task = ctx.svc.saveTask({ title: "Already handled", agentId: agent.id, workspaceId: workspace.id });
+    expect(await ctx.svc.executeTask(task.id)).toMatchObject({ queued: true });
+    const staleQueue = saved(ctx.dataRoot);
+    time.pass(1000);
+    ctx.svc.setTaskStatus(task.id, "done");
+    await ctx.exit(busy.ptyId);
+    await ctx.svc.checkWaiting();
+    expect(ctx.spawns).toHaveLength(1);
+    expect(ctx.svc.listTasks()[0]).toMatchObject({ status: "done", waiting: null });
+    expect(saved(ctx.dataRoot)).toEqual([]);
+    ctx.svc.close();
+    // Older versions and an interrupted cancellation can leave a pre-completion queue on disk.
+    fs.writeFileSync(path.join(ctx.dataRoot, "waiting.json"), JSON.stringify({ waiting: staleQueue }));
+    const next = setup({ configRoot: ctx.configRoot, dataRoot: ctx.dataRoot, now: time.now });
+    time.pass(TURN_GRACE_MS);
+    await next.svc.checkWaiting();
+    expect(next.spawns).toEqual([]);
+    expect(saved(next.dataRoot)).toEqual([]);
+    next.svc.close();
+
+    // An intentional Execute after marking it Done can still wait through a restart.
+    staleQueue[0].since = time.now().toISOString();
+    fs.writeFileSync(path.join(ctx.dataRoot, "waiting.json"), JSON.stringify({ waiting: staleQueue }));
+    const again = setup({ configRoot: ctx.configRoot, dataRoot: ctx.dataRoot, now: time.now });
+    time.pass(TURN_GRACE_MS);
+    await again.svc.checkWaiting();
+    expect(again.spawns).toHaveLength(1);
+    again.svc.close();
+  });
+
   it("lets go of waits that are too old, or whose task, routine or folder is gone", async () => {
     const time = clock();
     const first = setup({ now: time.now });

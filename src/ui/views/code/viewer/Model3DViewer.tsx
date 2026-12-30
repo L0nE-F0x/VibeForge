@@ -315,7 +315,7 @@ export function Model3DViewer({
 
   // Load and parse 3D geometry
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     setMesh(null);
@@ -323,24 +323,24 @@ export function Model3DViewer({
     const loadBytes = async (): Promise<Uint8Array> => {
       if (data.bytes) return data.bytes;
       if (!mediaSrc) throw new Error("No media stream available for this 3D file.");
-      const res = await fetch(mediaSrc);
+      const res = await fetch(mediaSrc, { signal: controller.signal });
       if (!res.ok) throw new Error(`Could not load 3D file (${res.status}).`);
       return new Uint8Array(await res.arrayBuffer());
     };
     void loadBytes()
       .then((bytes) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const parsed = parseModel3D(bytes, data.path);
         setMesh(parsed);
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
         setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [data.path, data.bytes, mediaSrc]);
 

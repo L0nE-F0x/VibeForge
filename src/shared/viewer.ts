@@ -112,6 +112,25 @@ export function isJsonFile(filePath: string): boolean {
   return lower.endsWith(".json") || lower.endsWith(".jsonc");
 }
 
+/** Formatting a compact array under deep nesting can turn a small file into gigabytes
+ * of indentation. Stop before that expansion and leave the original source readable. */
+export function formatPreviewJson(text: string): string | null {
+  try {
+    const depths = new WeakMap<object, number>();
+    let padding = 0;
+    return JSON.stringify(JSON.parse(text), function (this: object, _key, value: unknown) {
+      const depth = depths.get(this) ?? 0;
+      const nested = value !== null && typeof value === "object";
+      padding += (depth * 2 + 1) * (nested ? 2 : 1);
+      if (padding > 2 * 1024 * 1024) throw new RangeError("JSON preview indentation limit");
+      if (nested) depths.set(value, depth + 1);
+      return value;
+    }, 2);
+  } catch {
+    return null;
+  }
+}
+
 /** Whether a file extension is CSV or TSV for tabular display toggle. */
 export function isTabularFile(filePath: string): "csv" | "tsv" | null {
   const lower = filePath.toLowerCase();

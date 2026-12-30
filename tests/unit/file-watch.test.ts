@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FilesChangedEvent, FileWatcher } from "../../electron/file-watch.js";
 
 /** Whether this Node's fs.watch takes `ignore` (Electron's does, Node 22 does not): one that does checks its type. */
@@ -63,6 +63,35 @@ describe("watching a workspace that holds build output", () => {
     // The root, `src` and `.tools`, and none of the 80 cache folders or what is in them.
     expect(added).toBeGreaterThan(0);
     expect(added).toBeLessThan(10);
+  });
+
+  it("invalidates the whole view on overflow and reports edits during continuous builds", () => {
+    const root = workspace(0);
+    const events: FilesChangedEvent[] = [];
+    const watch = vi.spyOn(fs, "watch");
+    vi.useFakeTimers();
+    try {
+      watcher = new FileWatcher((event) => events.push(event));
+      watcher.watch(root);
+      // Drive the listener without relying on a particular kernel's inotify coalescing.
+      const listener = watch.mock.calls[0].at(-1) as (kind: string, file: string) => void;
+      for (let n = 0; n < 80; n++) listener("change", "file-" + n);
+      vi.advanceTimersByTime(300);
+      expect(events).toEqual([{ root, paths: [""] }]);
+      for (let n = 0; n < 20; n++) {
+        listener("change", "src/app.ts");
+        vi.advanceTimersByTime(100);
+      }
+      expect(events.length).toBeGreaterThan(1);
+      watcher.clear();
+      listener("change", "gone.ts");
+      watcher.watch(path.join(root, "src"));
+      vi.advanceTimersByTime(1000);
+      expect(events.every((event) => event.root === root)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      watch.mockRestore();
+    }
   });
 
   it("reports source edits, including in new folders, and says nothing about skipped ones", async () => {
