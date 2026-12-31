@@ -32,6 +32,7 @@ import { formatRambleForViby, isRambleTargetKind, RAMBLE_INBOX_CAP, type RambleI
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
 import { isViby, type InboxMessage } from "../../shared/inbox.js";
 import { isCodingCli } from "../checkout.js";
+import { applyEnvOverrides } from "../accounts.js";
 import { withAvailability } from "../engines.js";
 import { readJson, writeJson } from "../fsx.js";
 import { commandTouchesProtectedPath, textTouchesProtectedPath } from "../protected-paths.js";
@@ -298,6 +299,8 @@ const CONTEXT_INVALIDATING_TOPICS: ReadonlySet<Topic> = new Set<Topic>([
   "tasks",
   "routines",
   "chats",
+  "unreadable",
+  "accounts",
   "runs",
   "settings",
   "unreadable",
@@ -447,6 +450,7 @@ export const spawnBrain = (
   stdin?: string,
   onEarlySay?: (say: string) => void,
   stopOnLine?: (line: string) => boolean,
+  extraEnv?: Record<string, string | null>,
 ): Promise<BrainRun> =>
   new Promise((resolve) => {
     const graceMs = typeof graceOrStdin === "number" ? graceOrStdin : KILL_GRACE_MS;
@@ -454,7 +458,7 @@ export const spawnBrain = (
     const stdio: ["pipe" | "ignore", "pipe", "pipe"] = [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"];
     const child = spawn(argv[0], argv.slice(1), {
       cwd,
-      env: plannerEnv(),
+      env: plannerEnv(applyEnvOverrides(process.env, extraEnv)),
       stdio,
       detached: true,
     });
@@ -1042,7 +1046,7 @@ export class OrchestratorDesk {
 
   /** Whether global Codex AGENTS instructions exist on disk (which Codex still loads under --ignore-user-config). */
   private codexHasGlobalAgentsMd(): boolean {
-    const dir = process.env.CODEX_HOME?.trim() || resolveCodexHomeSync({ home: this.core.options.home });
+    const dir = this.core.activeAccountHome("codex") || process.env.CODEX_HOME?.trim() || resolveCodexHomeSync({ home: this.core.options.home });
     const now = Date.now();
     if (this.codexAgentsMdCache && this.codexAgentsMdCache.dir === dir && now - this.codexAgentsMdCache.at < 2_000) {
       return this.codexAgentsMdCache.value;
@@ -1050,6 +1054,13 @@ export class OrchestratorDesk {
     const value = ["AGENTS.md", "AGENTS.override.md"].some((name) => fs.existsSync(path.join(dir, name)));
     this.codexAgentsMdCache = { dir, at: now, value };
     return value;
+  }
+
+  /** Drop warm planner process and cached Codex metadata after an account switch. */
+  dropPlannerSession(): void {
+    this.plannerPool.dropSession();
+    this.codexAgentsMdCache = null;
+    this.cachedContext = null;
   }
 
   /** Bind consent to a specific planner. An unavailable CLI must never silently switch providers. */
@@ -1107,7 +1118,7 @@ export class OrchestratorDesk {
     }
     const engine = this.core.resolveEngine(id);
     const picked = id === all.orchestrator.engine ? all.orchestrator : null;
-    return engine && { kind: "cli", row: engine.row, binPath: engine.binPath, model: picked?.model ?? "", effort: picked?.effort ?? "" };
+    return engine && { kind: "cli", row: engine.row, binPath: engine.binPath, model: picked?.model ?? "", effort: picked?.effort ?? "", ...(engine.env ? { env: engine.env } : {}) };
   }
 
   /**
@@ -1147,6 +1158,10 @@ export class OrchestratorDesk {
     return {
       run: (...args) => this.runner(...args),
       runLocal: (...args) => this.localRunner(...args),
+      runWithEnv: (argv, cwd, signal, timeoutMs, env) =>
+        this.runner === spawnBrain
+          ? spawnBrain(argv, cwd, signal, timeoutMs, KILL_GRACE_MS, undefined, undefined, undefined, env)
+          : this.runner(argv, cwd, signal, timeoutMs),
       workDir: () => this.ensureWorkDir(),
       schemaFile: (work) => this.ensurePlanSchemaFile(work),
       look: (step) => this.facts.look(this.inspectDeps(), step, context),
@@ -1165,7 +1180,7 @@ export class OrchestratorDesk {
     const engine = this.core.resolveEngine(id);
     const viby = this.settings();
     const picked = viby.watch?.engine === id ? viby.watch : viby.engine === id ? viby : null;
-    return engine && { kind: "cli", row: engine.row, binPath: engine.binPath, model: picked?.model ?? "", effort: picked?.effort ?? "" };
+    return engine && { kind: "cli", row: engine.row, binPath: engine.binPath, model: picked?.model ?? "", effort: picked?.effort ?? "", ...(engine.env ? { env: engine.env } : {}) };
   }
 
   /** Live watch-planner eligibility summary, exact blocker reason, and ready alternatives. */
@@ -1934,7 +1949,11 @@ export class OrchestratorDesk {
         }),
       };
     });
-    const [workspaces, terminalResult, models] = await Promise.all([workspaceProbe, terminalProbe, codexModels(this.core.options.home)]);
+    const [workspaces, terminalResult, models] = await Promise.all([
+      workspaceProbe,
+      terminalProbe,
+      codexModels(this.core.options.home, this.core.activeAccountHome("codex") ?? undefined),
+    ]);
     const { running, waitingMsgs } = terminalResult;
     const circles = this.messages.circles();
     this.codexList = models;
@@ -2966,6 +2985,7 @@ export class OrchestratorDesk {
           cwd: work,
           signal,
           timeoutMs: BRAIN_TIMEOUT_MS,
+          extraEnv: engine!.env,
           onEarlySay: allowEarlySay ?? undefined,
         });
         if (warmRun) {
@@ -2982,9 +3002,11 @@ export class OrchestratorDesk {
       const args = plannerKind === "codex" ? await upgradeCodexExecArgs(engine!.binPath, rawArgs) : rawArgs;
       const runResult =
         plannerKind === "claude" && turnImages.length
-          ? await this.runner([engine!.binPath, ...args], work, signal, undefined, claudeImageStdin(text, turnImages))
-          : this.runner === spawnBrain && allowEarlySay
-            ? await spawnBrain([engine!.binPath, ...args], work, signal, BRAIN_TIMEOUT_MS, KILL_GRACE_MS, undefined, allowEarlySay)
+          ? this.runner === spawnBrain
+            ? await spawnBrain([engine!.binPath, ...args], work, signal, BRAIN_TIMEOUT_MS, KILL_GRACE_MS, claudeImageStdin(text, turnImages), undefined, undefined, engine!.env)
+            : await this.runner([engine!.binPath, ...args], work, signal, undefined, claudeImageStdin(text, turnImages))
+          : this.runner === spawnBrain
+            ? await spawnBrain([engine!.binPath, ...args], work, signal, BRAIN_TIMEOUT_MS, KILL_GRACE_MS, undefined, allowEarlySay ?? undefined, undefined, engine!.env)
             : await this.runner([engine!.binPath, ...args], work, signal);
       plannerMs += Date.now() - pStartedAt;
       return runResult;
@@ -4446,7 +4468,7 @@ export class OrchestratorDesk {
     const kind = engine ? brainKind(engine.row) : null;
     if (!engine || !kind) return [];
     if (kind === "codex") {
-      const choices = await codexModels(this.core.options.home);
+      const choices = await codexModels(this.core.options.home, this.core.activeAccountHome("codex") ?? undefined);
       this.codexList = choices;
       this.models.set(engineId, choices.map((item) => item.id));
       return choices;
@@ -7063,7 +7085,20 @@ export class OrchestratorDesk {
         return stored === KEYRING_TOKEN_SENTINEL ? "" : stored;
       },
       planner: engine ? { kind: brainKind(engine.row), label: engine.row.label, binPath: engine.binPath, args: engine.row.args } : null,
-      run: this.webRunner,
+      run: engine?.env
+        ? (argv, cwd, sig, timeoutMs) =>
+            spawnBrain(
+              argv,
+              cwd,
+              sig,
+              timeoutMs,
+              KILL_GRACE_MS,
+              undefined,
+              undefined,
+              argv.includes("WebSearch") && argv.includes("stream-json") ? hasClaudeSearchResult : undefined,
+              engine.env,
+            )
+        : this.webRunner,
       http: this.webHttp,
       workDir: path.join(this.dir, "web"),
       home: this.core.home,

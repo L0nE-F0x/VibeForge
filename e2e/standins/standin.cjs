@@ -42,7 +42,12 @@ function script() {
 }
 
 function log(entry) {
-  fs.appendFileSync(path.join(folder, `${name}.calls.jsonl`), `${JSON.stringify({ name, cwd: process.cwd(), argv, ...entry })}\n`);
+  const env = {
+    ...(process.env.CLAUDE_CONFIG_DIR ? { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR } : {}),
+    ...(process.env.CODEX_HOME ? { CODEX_HOME: process.env.CODEX_HOME } : {}),
+    ...(process.env.GEMINI_CLI_HOME ? { GEMINI_CLI_HOME: process.env.GEMINI_CLI_HOME } : {}),
+  };
+  fs.appendFileSync(path.join(folder, `${name}.calls.jsonl`), `${JSON.stringify({ name, cwd: process.cwd(), argv, ...(Object.keys(env).length ? { env } : {}), ...entry })}\n`);
 }
 
 const matches = (pattern, text) => !pattern || new RegExp(pattern, "i").test(text);

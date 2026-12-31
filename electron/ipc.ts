@@ -332,6 +332,43 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       s().emit("engines", "agents", "routines", "tasks");
       return s().listEngines();
     },
+    "accounts.list": () => s().listAccounts(),
+    "accounts.add": (input) => {
+      const added = s().addAccount(input);
+      if (input.activate) stats.invalidatePlans(input.provider);
+      security?.audit({
+        category: "engines",
+        action: "account-add",
+        outcome: "ok",
+        summary: `Added ${input.provider} account "${added.label}".`,
+      });
+      return added;
+    },
+    "accounts.use": async (provider, accountId) => {
+      const result = await s().useAccount(provider, accountId);
+      if (result.changed) stats.invalidatePlans(provider);
+      security?.audit({
+        category: "engines",
+        action: "account-use",
+        outcome: "ok",
+        summary: `Switched ${provider} account to "${result.activeLabel}".`,
+        meta: { switchedPanes: result.switchedPanes, keptRunning: result.keptRunning },
+      });
+      return result;
+    },
+    "accounts.rename": (provider, accountId, label) => s().renameAccount(provider, accountId, label),
+    "accounts.remove": (provider, accountId) => {
+      s().removeAccount(provider, accountId);
+      stats.invalidatePlans(provider);
+      security?.audit({
+        category: "engines",
+        action: "account-remove",
+        outcome: "ok",
+        summary: `Removed ${provider} account "${accountId}".`,
+      });
+    },
+    "accounts.login": (provider, accountId, size) => s().loginAccount(provider, accountId, size),
+    "accounts.handoffPane": (ptyId) => s().handoffAccountPane(ptyId),
     "engines.save": (rows) => {
       const next = s().saveEngines(rows);
       security?.audit({

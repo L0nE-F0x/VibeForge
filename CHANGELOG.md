@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-account support with one-click switching.** Add multiple subscription accounts per provider in **Settings → Accounts** for **Claude** (`CLAUDE_CONFIG_DIR`), **OpenAI / Codex** (`CODEX_HOME`), **Google / Gemini CLI** (`GEMINI_CLI_HOME`), and extensible providers (`grok`, `kimi`, `copilot`). Switch accounts in one click from Code's toolbar, the **Plan limits** popover, **Ctrl+K**, or **Settings → Accounts**. Idle Code panes seamlessly resume on the newly selected account while busy or typing sessions keep running untouched with a one-click move chip, open Code shells follow switches through managed PATH shims, and **Viby** and **Plan limits** update automatically. For **Google / Antigravity CLI**, VibeForge honestly notes its single-login keyring limitation and provides a **Switch login in terminal** helper (`agy logout` + `agy login`) without touching OAuth tokens. Users with one account per provider see no changes.
+
 ## [4.14.0] - 2026-12-30
 
 Give **Viby** a whole job in one message, and it carries on until every part is done.

@@ -1,5 +1,33 @@
 // The contract between the renderer and the main process. The renderer calls
 // `call("agents.list")`; the main process implements every key of DeskMethods.
+import type {
+  AccountIdentity,
+  AccountLoginLaunch,
+  AccountProviderId,
+  AccountProviderMode,
+  AccountProviderSpec,
+  AccountsFile,
+  AccountView,
+  AddAccountInput,
+  ProviderAccountsView,
+  SavedAccount,
+  SavedProviderAccounts,
+  SwitchAccountResult,
+} from "./accounts.js";
+export type {
+  AccountIdentity,
+  AccountLoginLaunch,
+  AccountProviderId,
+  AccountProviderMode,
+  AccountProviderSpec,
+  AccountsFile,
+  AccountView,
+  AddAccountInput,
+  ProviderAccountsView,
+  SavedAccount,
+  SavedProviderAccounts,
+  SwitchAccountResult,
+};
 import type { AgyOrchestratorConfig, AgyOrchestratorRole, PlannerModel } from "./launch-options.js";
 export type { AgyOrchestratorConfig, AgyOrchestratorRole };
 import type {
@@ -797,6 +825,14 @@ export interface DeskMethods {
   "engines.list": () => Engine[];
   "engines.recheck": () => Engine[];
   "engines.save": (rows: EngineRow[]) => Engine[];
+
+  "accounts.list": () => ProviderAccountsView[];
+  "accounts.add": (input: AddAccountInput) => AccountView;
+  "accounts.use": (provider: AccountProviderId, accountId: string) => SwitchAccountResult;
+  "accounts.rename": (provider: AccountProviderId, accountId: string, label: string) => AccountView;
+  "accounts.remove": (provider: AccountProviderId, accountId: string) => void;
+  "accounts.login": (provider: AccountProviderId, accountId: string, size?: TermSize) => AccountLoginLaunch;
+  "accounts.handoffPane": (ptyId: string) => { switched: boolean; ptyId?: string };
   /** Detect local AI binaries, coding CLIs, loopback servers, and the configured Local AI server. */
   "local.status": (url?: string) => LocalRuntimeStatus;
   /** Probe a specific OpenAI-compatible Local AI or home-network server address. */

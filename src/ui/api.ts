@@ -240,6 +240,7 @@ export function useNow(intervalMs = 15_000): number {
 // Each list a person keeps is named (`what`), so a read of it that fails is said in the window.
 // Strictly event-driven lists opt out of the 30 s background refresh (`poll: false`) so idle windows stay silent.
 export const useEngines = () => useQuery("engines", ["engines", "settings"], () => call("engines.list"), { what: "load.engines" });
+export const useAccounts = () => useQuery("accounts", ["accounts", "engines"], () => call("accounts.list"), { what: "load.accounts", poll: false });
 export const useSettings = () => useQuery("settings", ["settings"], () => call("settings.get"), { what: "load.settings", poll: false });
 export const useAgents = () => useQuery("agents", ["agents"], () => call("agents.list"), { what: "load.agents", poll: false });
 export const useSkills = () => useQuery("skills", ["skills"], () => call("skills.list"), { what: "load.skills", poll: false });
@@ -324,7 +325,7 @@ export function useUsage(): Query<UsageSummary | null> {
  * process asks the providers at most every few minutes; `refresh` asks them now.
  */
 export function usePlans(): Query<PlanSummary | null> & { refresh: () => Promise<void> } {
-  const query = useQuery("plans", ["settings", "runs"], () => call("plans.summary"), { poll: false });
+  const query = useQuery("plans", ["settings", "runs", "accounts"], () => call("plans.summary"), { poll: false });
   const { reload } = query;
   useEveryMinute("plans", reload);
   const refresh = useCallback(async () => {

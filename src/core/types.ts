@@ -239,6 +239,9 @@ export interface RunMeta {
   agyOrchestrator?: AgyOrchestratorConfig;
   /** Optional CLI execution/permission mode used when this run launched. */
   cliMode?: string;
+  /** Account id and label used when the provider had multiple accounts configured. */
+  accountId?: string | null;
+  accountLabel?: string | null;
 }
 
 export type CutOff = "quit" | "update" | "crash";
@@ -704,6 +707,9 @@ export interface LiveSession {
   serviceId?: string | null;
   serviceName?: string | null;
   serviceUrl?: string | null;
+  /** Account id and label this live session started with (when multi-account is configured). */
+  accountId?: string | null;
+  accountLabel?: string | null;
 }
 
 export type CodeWorkbenchScope = "exited" | "idle" | "stale" | "all";
@@ -802,7 +808,9 @@ export type Topic =
   /** Paired remote machines or their probed status changed. */
   | "remote"
   /** Which of settings.json, engines.json, workspaces.json and chats.json can't be read (UnreadableFile). */
-  | "unreadable";
+  | "unreadable"
+  /** Multi-account definitions, active selection, or login status changed. */
+  | "accounts";
 
 /** settings.json, engines.json, workspaces.json or chats.json, there on disk but not readable. */
 export interface UnreadableFile {

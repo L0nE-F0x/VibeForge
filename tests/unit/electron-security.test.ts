@@ -1370,4 +1370,43 @@ describe("surface guards: control socket, tray, notify, dock, offline, computer-
     expect(isIpcAllowedWhileLocked("proactive.accept")).toBe(false);
     expect(isIpcAllowedWhileLocked("proactive.test")).toBe(false);
   });
+
+  it("dispatches accounts.* IPCs, invalidates plan limits on switch, and gates them behind App Lock", async () => {
+    const h = makeHarness();
+    const invalidated: string[] = [];
+    const dispatch = createIpcDispatcher(h.ctx, {
+      host: { error: null } as never,
+      stats: { invalidatePlans: (provider: string) => invalidated.push(provider) } as never,
+      tray: { autostart: false, setAutostart: () => undefined, sync: () => undefined, attention: () => undefined, checkHost: async () => true } as never,
+      updater: { get: () => ({}), check: async () => ({}) } as never,
+      voice: { status: () => ({}), startDownload: () => undefined } as never,
+      call: { get: () => ({}) } as never,
+      dock: { show: () => undefined, hide: () => undefined, release: () => undefined, capture: async () => null, command: () => undefined } as never,
+      sync: {} as never,
+      notify: () => undefined,
+      refreshPalette: () => undefined,
+      security: h.security,
+    });
+
+    const added = (await dispatch("accounts.add", { provider: "claude", label: "Work", activate: true })) as { id: string; label: string; active: boolean };
+    expect(added.label).toBe("Work");
+    expect(added.active).toBe(true);
+    expect(invalidated).toEqual(["claude"]);
+
+    const listed = (await dispatch("accounts.list")) as Array<{ id: string; activeId: string }>;
+    expect(listed.find((item) => item.id === "claude")?.activeId).toBe(added.id);
+
+    const renamed = (await dispatch("accounts.rename", "claude", added.id, "Client")) as { label: string };
+    expect(renamed.label).toBe("Client");
+
+    const switched = (await dispatch("accounts.use", "claude", "main")) as { changed: boolean; activeId: string };
+    expect(switched).toMatchObject({ changed: true, activeId: "main" });
+    expect(invalidated).toEqual(["claude", "claude"]);
+
+    await dispatch("accounts.remove", "claude", added.id);
+    expect(invalidated).toEqual(["claude", "claude", "claude"]);
+
+    expect(isIpcAllowedWhileLocked("accounts.list")).toBe(false);
+    expect(isIpcAllowedWhileLocked("accounts.use")).toBe(false);
+  });
 });

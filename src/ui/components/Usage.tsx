@@ -1,12 +1,13 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import { isAntigravity } from "../../shared/antigravity.js";
-import type { PlanId, PlanPoint, PlanProvider, PlanSummary, UsagePeriod, UsageSource, UsageSummary } from "../../shared/api.js";
+import type { PlanId, PlanPoint, PlanProvider, PlanSummary, ProviderAccountsView, UsagePeriod, UsageSource, UsageSummary } from "../../shared/api.js";
 import { planMark } from "../../shared/pixel.js";
-import { useEngines, useNow } from "../api.js";
+import { useAccounts, useEngines, useNow } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { usePrivacy, useShownPath } from "../privacy.js";
 import { useOptionalNav } from "../state.js";
+import { ProviderAccountPills } from "./AccountSwitcher.js";
 import { BlockBars } from "./Pixel.js";
 import { tipProps } from "./Tooltip.js";
 import { Button } from "./ui.js";
@@ -111,7 +112,19 @@ function Sparkline({ points, percent }: { points: PlanPoint[]; percent: number }
   );
 }
 
-function PlanBlock({ provider, hot, now }: { provider: PlanProvider; hot: boolean; now: number }) {
+function PlanBlock({
+  provider,
+  hot,
+  now,
+  accounts,
+  onSwitched,
+}: {
+  provider: PlanProvider;
+  hot: boolean;
+  now: number;
+  accounts?: ProviderAccountsView;
+  onSwitched?: () => void;
+}) {
   const t = useT();
   const name = PLAN_NAMES[provider.id];
   const level = levelOf(provider.percent);
@@ -144,6 +157,11 @@ function PlanBlock({ provider, hot, now }: { provider: PlanProvider; hot: boolea
         </span>
         {hot && <span className="plan-tag">{t("plans.hot")}</span>}
       </div>
+      {accounts && accounts.mode === "env-dir" && accounts.accounts.length >= 2 && (
+        <div className="plan-accounts">
+          <ProviderAccountPills provider={accounts} compact onSwitched={onSwitched} />
+        </div>
+      )}
       {provider.percent !== null && (
         <>
           <div className="plan-bar">
@@ -182,6 +200,7 @@ export function PlanPanel({ plans, switcher, networkOn, onRefresh }: { plans: Pl
   const several = plans.providers.filter((provider) => provider.percent !== null).length > 1;
   // Plan limits are off and Antigravity is here, with no Gemini reading yet: say how to bring it up.
   const engines = useEngines().data ?? [];
+  const accountsList = useAccounts().data ?? [];
   const agyHint = !networkOn && !plans.providers.some((provider) => provider.id === "agy") && engines.some((engine) => engine.available && isAntigravity(engine));
   return (
     <div className="usage-panel">
@@ -191,7 +210,14 @@ export function PlanPanel({ plans, switcher, networkOn, onRefresh }: { plans: Pl
       </div>
       {plans.providers.length === 0 && <div className="faint usage-note">{t("plans.none")}</div>}
       {plans.providers.map((provider) => (
-        <PlanBlock key={provider.id} provider={provider} hot={several && provider.id === hot?.id} now={now} />
+        <PlanBlock
+          key={provider.id}
+          provider={provider}
+          hot={several && provider.id === hot?.id}
+          now={now}
+          accounts={accountsList.find((entry) => entry.id === provider.id)}
+          onSwitched={() => void onRefresh()}
+        />
       ))}
       {agyHint && <div className="faint usage-note">{t("plans.agyHint")}</div>}
       <div className="usage-note plan-foot">

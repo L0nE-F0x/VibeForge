@@ -15,11 +15,13 @@ import type { BrainRun, BrainRunner } from "./orchestrator.js";
 /** What a side turn thinks with. */
 export type SideBrain =
   | { kind: "local"; url: string; model: string }
-  | { kind: "cli"; row: EngineRow; binPath: string; model: string; effort: string };
+  | { kind: "cli"; row: EngineRow; binPath: string; model: string; effort: string; env?: Record<string, string | null> };
 
 export interface SideTurnDeps {
   run: BrainRunner;
   runLocal: LocalBrainRunner;
+  /** Optional runner honoring per-account env overrides when executing with the real CLI spawner. */
+  runWithEnv?: (argv: string[], cwd: string, signal: AbortSignal, timeoutMs: number, env?: Record<string, string | null>) => Promise<BrainRun>;
   /** An empty folder for the CLI to run in, and the plan's schema as a file there. */
   workDir: () => string;
   schemaFile: (work: string) => string;
@@ -167,7 +169,9 @@ async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<Br
   }
   const finalArgs = turn.sealed ? sealedArgs(row, rawArgs) : rawArgs;
   const execArgs = brainKind(row) === "codex" ? await upgradeCodexExecArgs(brain.binPath, finalArgs) : finalArgs;
-  return deps.run([brain.binPath, ...execArgs], work, signal, timeoutMs);
+  return brain.env && deps.runWithEnv
+    ? deps.runWithEnv([brain.binPath, ...execArgs], work, signal, timeoutMs, brain.env)
+    : deps.run([brain.binPath, ...execArgs], work, signal, timeoutMs);
 }
 
 /** What a look found. It is given up on after a while, or as soon as the turn is stopped: a disk that is gone may never answer. */

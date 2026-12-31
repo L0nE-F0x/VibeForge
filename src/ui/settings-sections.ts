@@ -1,4 +1,4 @@
-import { Activity, AudioLines, Bell, Cpu, Download, FolderOpen, HardDrive, Laptop, LifeBuoy, MessagesSquare, Mic, MousePointerClick, PanelLeft, Palette, Power, Server, ShieldCheck, Smartphone, SquareTerminal, Volume2, type LucideIcon } from "lucide-react";
+import { Activity, AudioLines, Bell, Cpu, Download, FolderOpen, HardDrive, Laptop, LifeBuoy, MessagesSquare, Mic, MousePointerClick, PanelLeft, Palette, Power, Server, ShieldCheck, Smartphone, SquareTerminal, Users, Volume2, type LucideIcon } from "lucide-react";
 import type { Key } from "./i18n/index.js";
 
 /**
@@ -11,6 +11,7 @@ export const SETTINGS_SECTIONS = [
   { id: "security", icon: ShieldCheck, label: "security.title" },
   { id: "rail", icon: PanelLeft, label: "settings.rail" },
   { id: "defaults", icon: SquareTerminal, label: "settings.defaults" },
+  { id: "accounts", icon: Users, label: "accounts.title" },
   { id: "together", icon: MessagesSquare, label: "settings.together" },
   { id: "orchestrator", icon: AudioLines, label: "orch.title" },
   { id: "local", icon: Server, label: "local.title" },

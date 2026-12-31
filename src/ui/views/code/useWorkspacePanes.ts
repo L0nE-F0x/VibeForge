@@ -469,9 +469,12 @@ export function useWorkspacePanes({
     }
     void call("runs.assignPane", ptyId, spot.paneId).catch(() => undefined);
     // A pane placed on its own (a CLI Maestro started) doesn't take focus from the one being typed
-    // in; it is focused only in a workspace that has no focused pane yet.
+    // in; it is focused only in a workspace that has no focused pane yet — or when it replaced the
+    // already-focused pane during a seamless handoff (such as a one-click account switch).
+    const wasFocused = focusRef.current[workspace.id] === spot.paneId;
     const focus = opts.focus ?? true;
     setFocus((prev) => (focus || !prev[workspace.id] ? { ...prev, [workspace.id]: spot.paneId } : prev));
+    if (wasFocused) setTimeout(() => terminals.current.get(spot.paneId)?.focus(), 50);
     return spot.paneId;
   }
 

@@ -1024,3 +1024,155 @@
   color: var(--fg-2);
   line-height: 1.5;
 }
+
+/* Multi-account switcher bar, pills, Settings rows, and embedded login terminal. */
+.account-switcher-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.account-switcher-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.account-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg-2);
+  flex-shrink: 0;
+}
+
+.account-pills.is-compact {
+  padding: 1px;
+}
+
+.account-pills-brand {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--fg-3);
+  padding: 0 5px 0 6px;
+  white-space: nowrap;
+}
+
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1;
+  padding: 4px 7px;
+  max-width: 112px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.account-pill:hover:not(:disabled):not(.is-active) {
+  background: var(--bg-3);
+  color: var(--fg);
+}
+
+.account-pill.is-active {
+  background: var(--sel);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--sel-line);
+}
+
+.account-pill.account-pill-more {
+  padding: 4px 4px;
+}
+
+.account-pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.account-pill-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--fg-3);
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+.account-pill-dot.is-ok {
+  background: var(--green);
+  opacity: 1;
+}
+
+.account-pill-dot.is-warn {
+  background: var(--amber);
+  opacity: 1;
+}
+
+.plan-accounts {
+  margin-top: 6px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.chip.account-chip {
+  font-size: var(--fs-xs);
+}
+
+.chip.account-chip.is-outdated {
+  cursor: pointer;
+  border: 1px solid var(--sel-line);
+  background: var(--sel);
+  color: var(--fg);
+}
+
+.chip.account-chip.is-outdated:hover {
+  filter: brightness(1.08);
+}
+
+.account-provider-card {
+  gap: 10px;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.account-row.is-active {
+  border-color: var(--sel-line);
+  background: color-mix(in srgb, var(--sel) 35%, var(--bg));
+}
+
+.account-add-form {
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+
+.account-login-term {
+  height: 380px;
+  min-height: 280px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg);
+}
+

@@ -417,6 +417,7 @@ export const SETTINGS_SECTION_IDS: ReadonlySet<string> = new Set([
   "security",
   "rail",
   "defaults",
+  "accounts",
   "together",
   "orchestrator",
   "local",
@@ -437,6 +438,9 @@ export const SETTINGS_SECTION_IDS: ReadonlySet<string> = new Set([
 ]);
 
 const SETTINGS_SECTION_ALIASES: Record<string, string> = {
+  account: "accounts",
+  "multi-account": "accounts",
+  multiaccount: "accounts",
   viby: "orchestrator",
   vibey: "orchestrator",
   maestro: "orchestrator",

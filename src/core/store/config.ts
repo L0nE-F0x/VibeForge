@@ -9,6 +9,8 @@ import { isThemeId } from "../theme.js";
 import { cleanCategoryName, type WorkspaceFile } from "../workspaces.js";
 import { normalizeCopySetup } from "../copy-setup.js";
 import type { ComputerUseGrant, EngineRow, LayoutNode, LocalHarness, LocalServerSettings, LocalSettings, Settings, SoundSettings, VoiceSettings, Workspace, WorkspaceCategory } from "../types.js";
+import { emptyAccountsFile, normalizeAccountsFile } from "../accounts.js";
+import type { AccountsFile } from "../../shared/accounts.js";
 import { carryUnknown, formatVersion, shapeOf, type Shape } from "./carry.js";
 import { bool, fromHome, str, strOrNull } from "./fields.js";
 import type { JsonFiles } from "./json-files.js";
@@ -502,5 +504,22 @@ export class Config {
     if (!isLayoutNode(layout)) throw new Error("Layout is not valid");
     writeJson(file, layout);
     this.cache.put(file, layout);
+  }
+
+  readAccounts(): AccountsFile {
+    const file = path.join(this.configRoot, "accounts.json");
+    return this.cache.read(file, () => {
+      const read = this.files.read(file);
+      const raw = (read.state === "ok" ? read.value : read.saved) ?? null;
+      return raw ? normalizeAccountsFile(raw) : emptyAccountsFile();
+    });
+  }
+
+  writeAccounts(file: AccountsFile): void {
+    const target = path.join(this.configRoot, "accounts.json");
+    const raw = this.files.beforeWrite(target);
+    const normalized = normalizeAccountsFile(file);
+    this.files.write(target, carryUnknown(normalized as unknown as Record<string, unknown>, raw, { version: true, providers: true }), 0o600);
+    this.cache.put(target, normalized);
   }
 }
