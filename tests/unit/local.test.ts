@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { ACCOUNT_ENV_VARS } from "../../src/shared/accounts.js";
 import { LOCAL_SPAWN_ENV_KEYS, defaultLocalServer } from "../../src/shared/local.js";
 import {
   anthropicBaseUrl,
@@ -147,7 +148,7 @@ describe("localEngineSpec ephemeral harness routing", () => {
     const match = ptyHostSource.match(/ALLOWED_SPAWN_ENV\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
     expect(match).not.toBeNull();
     const hostKeys = [...match![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    expect(new Set(hostKeys)).toEqual(allowedSet);
+    expect(new Set(hostKeys)).toEqual(new Set([...allowedSet, ...ACCOUNT_ENV_VARS]));
   });
 
   it("builds inline Codex provider overrides via -c without writing ~/.codex/config.toml", () => {

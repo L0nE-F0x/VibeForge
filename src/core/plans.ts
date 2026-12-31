@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { applyEnvOverrides } from "./accounts.js";
 import { whichBin } from "./engines.js";
 import { writeFileAtomic } from "./fsx.js";
 import type { UsageLimit } from "./usage.js";
@@ -83,7 +84,7 @@ export interface CliOutput {
   stderr: string;
 }
 
-export type RunCli = (bin: string, args: readonly string[], timeoutMs: number) => Promise<CliOutput>;
+export type RunCli = (bin: string, args: readonly string[], timeoutMs: number, env?: NodeJS.ProcessEnv) => Promise<CliOutput>;
 
 interface Asked {
   url: string;
@@ -774,17 +775,26 @@ export interface PlanWatcherOptions {
   file: string;
   agent?: string;
   env?: NodeJS.ProcessEnv;
+  /** Dynamic per-account env overrides overlaid onto `env` on every pass. */
+  resolveAccountEnv?: () => Record<string, string | null>;
+  /** Returns a stable key naming the active account for `id` so switching accounts clears stale readings. */
+  activeAccountKey?: (id: PlanId) => string;
   now?: () => number;
   fetch?: Fetch;
   runCli?: RunCli;
 }
 
 export class PlanWatcher {
+  private readonly home: string;
+  private readonly agent: string;
+  private readonly baseEnv: NodeJS.ProcessEnv;
+  private readonly resolveAccountEnv?: () => Record<string, string | null>;
+  private readonly activeAccountKey?: (id: PlanId) => string;
+  private readonly lastAccountKeys = new Map<PlanId, string>();
   private readonly file: string;
   private readonly now: () => number;
   private readonly fetch: Fetch;
-  private readonly runCli: RunCli;
-  private readonly providers: Provider[];
+  private readonly customRunCli?: RunCli;
   private readonly kept = new Map<PlanId, Kept>();
   private history: Partial<Record<PlanId, PlanPoint[]>> = {};
   /** A file from before {@link SAVED_VERSION}, written again on the next pass. */
@@ -793,12 +803,15 @@ export class PlanWatcher {
   private passOpts: { network: boolean; fresh?: boolean } | null = null;
 
   constructor(options: PlanWatcherOptions) {
+    this.home = options.home;
+    this.agent = options.agent ?? "VibeForge";
+    this.baseEnv = options.env ?? process.env;
+    this.resolveAccountEnv = options.resolveAccountEnv;
+    this.activeAccountKey = options.activeAccountKey;
     this.file = options.file;
     this.now = options.now ?? Date.now;
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
-    const env = options.env ?? process.env;
-    this.runCli = options.runCli ?? ((bin, args, timeoutMs) => spawnCli(bin, args, timeoutMs, env, os.tmpdir()));
-    this.providers = providers(options.home, env, options.agent ?? "VibeForge");
+    this.customRunCli = options.runCli;
     const saved = readJson(this.file) as Partial<Saved> | null;
     if (saved && saved.v !== SAVED_VERSION) {
       delete saved.last?.agy;
@@ -838,8 +851,22 @@ export class PlanWatcher {
     return this.pass;
   }
 
+  /** Clear cached numbers and throttle timestamp for one provider (e.g. after switching accounts). */
+  invalidateProvider(id: PlanId): void {
+    this.kept.delete(id);
+    delete this.history[id];
+    if (this.activeAccountKey) this.lastAccountKeys.set(id, this.activeAccountKey(id));
+    this.save();
+  }
+
+  private currentEnv(): NodeJS.ProcessEnv {
+    return this.resolveAccountEnv ? applyEnvOverrides(this.baseEnv, this.resolveAccountEnv()) : this.baseEnv;
+  }
+
   private async summaryNow({ network, local = [], fresh, skipBackgroundAgy }: PlanAsk): Promise<PlanSummary> {
     const now = this.now();
+    const env = this.currentEnv();
+    const activeProviders = providers(this.home, env, this.agent);
     const shown: PlanId[] = [];
     const hidden = new Set<PlanId>();
     const signedIn = new Set<PlanId>();
@@ -848,8 +875,21 @@ export class PlanWatcher {
       if (!shown.includes(id)) shown.push(id);
     };
 
+    if (this.activeAccountKey) {
+      for (const id of PLAN_ORDER) {
+        const key = this.activeAccountKey(id);
+        const prev = this.lastAccountKeys.get(id);
+        if (prev !== undefined && prev !== key) {
+          this.kept.delete(id);
+          delete this.history[id];
+          dirty = true;
+        }
+        this.lastAccountKeys.set(id, key);
+      }
+    }
+
     if (network) {
-      const asks = this.providers.map(async (provider) => {
+      const asks = activeProviders.map(async (provider) => {
         const signIn = await provider.signIn(now);
         const kept = this.kept.get(provider.id);
         if (!signIn) {
@@ -879,7 +919,7 @@ export class PlanWatcher {
           else include(provider.id);
           return;
         }
-        const next = await this.ask(signIn, provider.id);
+        const next = await this.ask(signIn, provider.id, env);
         if (next.noPlan) {
           const hadSaved = Boolean(kept?.reading || this.history[provider.id]?.length || kept?.noPlanAt == null);
           this.kept.set(provider.id, { reading: null, readAt: null, problem: null, noPlanAt: kept?.noPlanAt ?? now, askedAt: now });
@@ -909,7 +949,7 @@ export class PlanWatcher {
       const id = entry.id as PlanId;
       // Only a plan VibeForge also asks online needs that sign-in. Gemini's own /usage screen
       // needs none: Antigravity was signed in to show it.
-      if (network && !signedIn.has(id) && id !== "agy" && this.providers.some((provider) => provider.id === id)) continue;
+      if (network && !signedIn.has(id) && id !== "agy" && activeProviders.some((provider) => provider.id === id)) continue;
       const reading = codexReading(entry.limits);
       if (!reading) continue;
       const kept = this.kept.get(id);
@@ -936,13 +976,15 @@ export class PlanWatcher {
     };
   }
 
-  private async ask(signIn: SignIn, id: PlanId): Promise<{ reading: Reading | null; problem: PlanProblem | null; noPlan?: boolean }> {
+  private async ask(signIn: SignIn, id: PlanId, env: NodeJS.ProcessEnv): Promise<{ reading: Reading | null; problem: PlanProblem | null; noPlan?: boolean }> {
     if (signIn.expired) return { reading: null, problem: "signin" };
     if ("cli" in signIn) {
       const { cli } = signIn;
       let out: CliOutput;
       try {
-        out = await this.runCli(cli.bin, cli.args, cli.timeoutMs);
+        out = this.customRunCli
+          ? await this.customRunCli(cli.bin, cli.args, cli.timeoutMs, env)
+          : await spawnCli(cli.bin, cli.args, cli.timeoutMs, env, os.tmpdir());
       } catch {
         return { reading: null, problem: "offline" };
       }

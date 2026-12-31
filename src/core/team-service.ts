@@ -5,6 +5,8 @@ import { isDirectory } from "./fsx.js";
 import { cwdAllowed } from "./places.js";
 import { hasCommit } from "./service/orchestrator-utils.js";
 import { isGitRepo } from "./vcs.js";
+import type { AccountLoginLaunch, AccountProviderId, AccountView, AddAccountInput, ProviderAccountsView, SwitchAccountResult } from "../shared/accounts.js";
+import { AccountsDesk } from "./service/accounts.js";
 import { type AgyQuota, AgyQuotaWatch } from "./service/agy-quota.js";
 import { ServiceCore, type PaneInputFrom } from "./service/core.js";
 import { LibraryDesk } from "./service/library.js";
@@ -86,6 +88,10 @@ export class TeamService extends ServiceCore {
     this.orchestrator.proactive.onRoutineQuestion(input),
   );
   readonly orchestrator = new OrchestratorDesk(this, this.workspaces, this.messages, this.tasks, this.routines, this.runs, this.library, this.chats);
+  readonly accounts = new AccountsDesk(this, this.runs, {
+    lookSessions: () => this.sessions.look(),
+    onSwitched: () => this.orchestrator.dropPlannerSession(),
+  });
   readonly rambles = new RambleDesk(this, this.orchestrator);
   readonly viewer = new ViewerDesk(this);
 
@@ -94,6 +100,9 @@ export class TeamService extends ServiceCore {
 
   constructor(options: DeskOptions) {
     super(options);
+    this.accountEnvProvider = (row) => this.accounts.envForEngine(row);
+    this.activeAccountHomeProvider = (providerId) => this.accounts.activeHomeFor(providerId);
+    this.accounts.syncShims();
     this.orchestrator.rambleSummaryProvider = () => ({ count: this.rambles.count(), items: this.rambles.summaries(10) });
     this.orchestrator.ramblesAdapter = this.rambles;
     this.orchestrator.viewer = this.viewer;
@@ -1202,10 +1211,49 @@ export class TeamService extends ServiceCore {
     return this.agyQuota.latest();
   }
 
+  // ---------------------------------------------------------------- accounts
+
+  listAccounts(): ProviderAccountsView[] {
+    return this.accounts.list();
+  }
+
+  addAccount(input: AddAccountInput): AccountView {
+    return this.accounts.add(input);
+  }
+
+  useAccount(provider: AccountProviderId, accountId: string): Promise<SwitchAccountResult> {
+    return this.accounts.use(provider, accountId);
+  }
+
+  renameAccount(provider: AccountProviderId, accountId: string, label: string): AccountView {
+    return this.accounts.rename(provider, accountId, label);
+  }
+
+  removeAccount(provider: AccountProviderId, accountId: string): void {
+    this.accounts.remove(provider, accountId);
+  }
+
+  loginAccount(provider: AccountProviderId, accountId: string, size?: TermSize): Promise<AccountLoginLaunch> {
+    return this.accounts.startLogin(provider, accountId, size);
+  }
+
+  handoffAccountPane(ptyId: string): Promise<{ switched: boolean; ptyId?: string }> {
+    return this.accounts.handoffPane(ptyId);
+  }
+
+  activeAccountEnv(): Record<string, string | null> {
+    return this.accounts.activeEnv();
+  }
+
+  activeAccountId(provider: AccountProviderId): string {
+    return this.accounts.activeAccountId(provider);
+  }
+
   override async onPtyExit(ptyId: string, exitCode: number | null, signal: number | null, error: string | null = null): Promise<void> {
     this.usedShells.delete(ptyId);
     const session = this.live.get(ptyId);
     this.orchestrator.crew.disconnect(ptyId);
+    this.accounts.handlePtyExit(ptyId);
     await super.onPtyExit(ptyId, exitCode, signal, error);
     // After the run is written, so what it changed is known.
     if (!this.closed) this.orchestrator.onExit(session);

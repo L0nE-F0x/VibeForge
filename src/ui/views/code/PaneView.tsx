@@ -59,6 +59,8 @@ export interface PaneActions {
   letGo: (paneId: string) => void;
   /** Open the saved-agent launch dialog for this workspace/pane. */
   startAgent?: (workspace: Workspace, pane: PaneNode) => void;
+  /** Move an outdated idle Code pane onto its provider's active account. */
+  handoffAccount?: (ptyId: string) => void;
 }
 
 interface PaneProps {
@@ -84,6 +86,12 @@ interface PaneProps {
   /** The CLIs that could be started beside this one to review it. */
   reviewEngines: Engine[];
   engines: Engine[];
+  /** Multi-account badge when this pane's provider has 2+ accounts configured. */
+  accountLabel?: string | null;
+  /** True when this live pane is still running on a previously active account. */
+  accountOutdated?: boolean;
+  /** Active account label shown in the one-click Move tooltip when `accountOutdated`. */
+  accountActiveLabel?: string | null;
   active: boolean;
   focused: boolean;
   canZoom: boolean;
@@ -129,6 +137,9 @@ export const PaneView = memo(function PaneView({
   talkTargets,
   reviewEngines,
   engines,
+  accountLabel,
+  accountOutdated,
+  accountActiveLabel,
   active,
   focused,
   canZoom,
@@ -224,6 +235,21 @@ export const PaneView = memo(function PaneView({
           {shown}
         </span>
         {agent && engineName && <span className="chip truncate">{engineName}</span>}
+        {accountLabel &&
+          (accountOutdated && state === "live" && runtime?.ptyId && actions.handoffAccount ? (
+            <button
+              type="button"
+              className="chip account-chip is-outdated"
+              onClick={() => actions.handoffAccount?.(runtime.ptyId!)}
+              {...tipProps(t("accounts.movePaneTip", { current: accountLabel, active: accountActiveLabel ?? "" }))}
+            >
+              {accountLabel} → {accountActiveLabel}
+            </button>
+          ) : (
+            <span className="chip account-chip" {...tipProps(t("accounts.paneChipTip", { label: accountLabel }))}>
+              {accountLabel}
+            </span>
+          ))}
         {isLocalPane && <span className="chip accent">{t("pane.local")}</span>}
         {paneEffort && <span className="chip">{paneEffort}</span>}
         {paneCliMode && <span className="chip">{paneCliMode}</span>}

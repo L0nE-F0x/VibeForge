@@ -286,7 +286,7 @@ export class PtySupervisor {
     });
   }
 
-  async spawn(opts: { cwd: string; argv: string[]; env?: Record<string, string>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number; scrubSecrets?: boolean }) {
+  async spawn(opts: { cwd: string; argv: string[]; env?: Record<string, string | null>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number; scrubSecrets?: boolean }) {
     const result = await this.request({ op: "spawn", ...opts });
     return { ptyId: String(result.ptyId), pid: Number(result.pid), ...(typeof result.ptyToken === "string" ? { ptyToken: result.ptyToken } : {}) };
   }

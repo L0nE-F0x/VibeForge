@@ -1,3 +1,4 @@
+import type { AccountsFile } from "../shared/accounts.js";
 import type { MemoryProposal } from "../shared/memory.js";
 import { ensureLayout } from "./layout.js";
 import type { RUN_FILES } from "./runs.js";
@@ -169,6 +170,14 @@ export class Store {
 
   writeLayout(workspaceId: string, layout: LayoutNode | null): void {
     this.config.writeLayout(workspaceId, layout);
+  }
+
+  readAccounts(): AccountsFile {
+    return this.config.readAccounts();
+  }
+
+  writeAccounts(file: AccountsFile): void {
+    this.config.writeAccounts(file);
   }
 
   // ---------------------------------------------------------------- agents, skills, routines & tasks (store/library.ts)

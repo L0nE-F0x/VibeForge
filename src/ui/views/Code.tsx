@@ -2,12 +2,14 @@ import { Bot, Columns2, Columns3, FileSearch, FolderPlus, Grid2X2, Maximize2, Pa
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
-import { call, on, useAgents, useAppInfo, useEngines, useLive, useSettings, useWorkspaces } from "../api.js";
+import { call, on, useAccounts, useAgents, useAppInfo, useEngines, useLive, useSettings, useWorkspaces } from "../api.js";
+import { AccountSwitcherBar } from "../components/AccountSwitcher.js";
 import { setPtyInView, setWorkspaceInView, usePtyAttention } from "../attention.js";
 import type { TalkTarget } from "../components/TalkMenu.js";
 import { tipProps } from "../components/Tooltip.js";
 import { shellNumber } from "../components/WorkspaceState.js";
 import { launchKind, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { providerForEngine } from "../../shared/accounts.js";
 import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
 import { Avatar, Button, Empty, Menu, Popover } from "../components/ui.js";
 import { Welcome } from "../components/Welcome.js";
@@ -87,6 +89,7 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
   const deletedMany = useDeletedMany();
   const file = useWorkspaces();
   const engines = useEngines().data ?? [];
+  const accounts = useAccounts().data ?? [];
   const agents = useAgents().data ?? [];
   const settings = useSettings().data;
   const live = useLive().data ?? [];
@@ -392,6 +395,9 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
     reopen: (workspace, pane) => panes.reopenHere(workspace, pane),
     letGo: (paneId) => panes.letGoCutOff(paneId),
     startAgent: (workspace, pane) => setAgentLaunch({ workspace, pane }),
+    handoffAccount: (ptyId) => {
+      void call("accounts.handoffPane", ptyId).catch((error: unknown) => push("error", t("accounts.switchFailed"), error instanceof Error ? error.message : String(error)));
+    },
   });
 
   const [quickLaunchAgent] = useAction(async (workspace: Workspace, agentId: string, engineId?: string) => {
@@ -568,6 +574,13 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
                   {privacyOn ? maskPath(current.path, home) : tildify(current.path, home)}
                 </button>
               </div>
+              <AccountSwitcherBar
+                focusEngineId={(() => {
+                  const focusedPaneId = focus[current.id];
+                  const focusedSession = focusedPaneId ? live.find((item) => item.ptyId === runtime[focusedPaneId]?.ptyId) : null;
+                  return focusedSession?.engineId ?? focusedSession?.programEngineId ?? null;
+                })()}
+              />
               <PrivacyPill />
               {isSplit && (
                 <span className="ws-count mono" {...tipProps(t("shortcuts.sideBySide"), { kbd: t("shortcuts.ctrlClick") })}>
@@ -772,6 +785,13 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
                               // A launched CLI is its own run; a shell has one while a CLI typed into it is recorded.
                               const runId = runtime[pane.id]?.runId ?? session?.runId ?? null;
                               const launchAgentId = pane.launch.type === "engine" ? pane.launch.agentId : undefined;
+                              const sessionEngineId = session?.engineId ?? session?.programEngineId ?? null;
+                              const matchedProvider = sessionEngineId ? providerForEngine({ id: sessionEngineId }) : null;
+                              const providerView = matchedProvider ? accounts.find((item) => item.id === matchedProvider.id && item.mode === "env-dir" && item.accounts.length >= 2) : null;
+                              const activeAcct = providerView ? providerView.accounts.find((acc) => acc.id === providerView.activeId) : null;
+                              const sessionAcctId = session?.accountId ?? providerView?.accounts.find((acc) => acc.primary)?.id ?? null;
+                              const accountLabel = providerView && session ? (session.accountLabel ?? providerView.accounts.find((acc) => acc.id === sessionAcctId)?.label ?? null) : null;
+                              const accountOutdated = Boolean(providerView && session?.kind === "run" && sessionAcctId && sessionAcctId !== providerView.activeId);
                               return (
                                 <PaneView
                                   key={pane.id}
@@ -790,6 +810,9 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
                                   talkTargets={session && isCodingCli(session) && talkOn ? talkTargets(session, workspace) : []}
                                   reviewEngines={session && isCodingCli(session) && talkOn ? engines.filter((engine) => engine.available) : []}
                                   engines={engines}
+                                  accountLabel={accountLabel}
+                                  accountOutdated={accountOutdated}
+                                  accountActiveLabel={activeAcct?.label ?? null}
                                   active={active && visible && (!zoomedPane || zoomedPane === pane.id)}
                                   focused={isFocusedWorkspace && focus[workspace.id] === pane.id}
                                   canZoom={paneCount > 1}

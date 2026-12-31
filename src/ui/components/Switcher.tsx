@@ -1,10 +1,11 @@
-import { Bot, CalendarClock, Cloud, File, History, Keyboard, KanbanSquare, Laptop, MessageSquarePlus, MessagesSquare, Palette, Plus, Search, Server, Settings as SettingsIcon, Sparkles, SquareTerminal, TerminalSquare, type LucideIcon } from "lucide-react";
+import { Bot, CalendarClock, Cloud, File, History, Keyboard, KanbanSquare, Laptop, MessageSquarePlus, MessagesSquare, Palette, Plus, Search, Server, Settings as SettingsIcon, Sparkles, SquareTerminal, TerminalSquare, Users, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isLocalConfigured, shortLocalModel } from "../../shared/local.js";
 import { vibyUse } from "../viby-route.js";
 import { tildify } from "../../shared/text.js";
-import { call, useAgents, useAppInfo, useChats, useDebounced, useEngines, useLive, useOrchestrator, useQuery, useRoutines, useSettings, useSkills, useTasks, useWorkspaces } from "../api.js";
+import { call, useAccounts, useAgents, useAppInfo, useChats, useDebounced, useEngines, useLive, useOrchestrator, useQuery, useRoutines, useSettings, useSkills, useTasks, useWorkspaces } from "../api.js";
+import { useSwitchAccount } from "./AccountSwitcher.js";
 import { runLabel } from "../views/Home.js";
 import { Snippet } from "./Snippet.js";
 import { fuzzyScore, textSnippet } from "../fuzzy.js";
@@ -91,6 +92,8 @@ export function Switcher({ onClose }: { onClose: () => void }) {
   const routines = useRoutines().data;
   const skills = useSkills().data;
   const engines = useEngines().data;
+  const accounts = useAccounts().data ?? [];
+  const { switchTo } = useSwitchAccount();
   const orchestrator = useOrchestrator().data;
   const themes = useThemes();
   const [pickTheme] = useAction(async (theme: string) => call("settings.save", { theme }), t("settings.saveFailed"));
@@ -222,6 +225,24 @@ export function Switcher({ onClose }: { onClose: () => void }) {
                 }),
           ]
         : []),
+      ...accounts
+        .filter((provider) => provider.mode === "env-dir" && provider.accounts.length >= 2)
+        .flatMap((provider) => {
+          const shortLabel = provider.label.split(" · ")[0];
+          return provider.accounts
+            .filter((acc) => !acc.active)
+            .map((acc): Item =>
+              makeItem({
+                id: `account:${provider.id}:${acc.id}`,
+                title: t("accounts.switcherAction", { provider: shortLabel, account: acc.label }),
+                sub: acc.identity.plan || undefined,
+                kind: "switcher.action",
+                scope: "commands",
+                icon: Users,
+                act: () => void switchTo(provider.id, shortLabel, acc.id),
+              }),
+            );
+        }),
       makeItem({ id: "new:chat", title: t("switcher.newChat"), kind: "switcher.action", scope: "commands", icon: MessageSquarePlus, act: () => go({ view: "chat" }) }),
       makeItem({ id: "new:task", title: t("tasks.new"), kind: "switcher.action", scope: "commands", icon: Plus, act: () => go({ view: "tasks", taskId: "new" }) }),
       makeItem({ id: "new:skill", title: t("skills.new"), kind: "switcher.action", scope: "commands", icon: Plus, act: () => go({ view: "skills", skillId: "new" }) }),
@@ -229,7 +250,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
       makeItem({ id: `theme:${FOLLOW}`, title: `${t("switcher.theme")} · ${t("settings.followOmarchy")}`, sub: themes?.system?.name, kind: "switcher.theme", scope: "commands", icon: Palette, act: () => void pickTheme(FOLLOW) }),
       ...(themes?.themes ?? []).map((theme): Item => makeItem({ id: `theme:${theme.id}`, title: `${t("switcher.theme")} · ${theme.name}`, kind: "switcher.theme", scope: "commands", icon: Palette, act: () => void pickTheme(theme.id) })),
     ];
-  }, [agents, live, chats, workspaces, orchestrator?.threads, tasks, routines, skills, themes, rail, local, settings, engines, home, privacyOn, t, go, open, pickTheme, setLocal, clearViby, pickThread]);
+  }, [accounts, agents, live, chats, workspaces, orchestrator?.threads, tasks, routines, skills, themes, rail, local, settings, engines, home, privacyOn, t, go, open, pickTheme, setLocal, clearViby, pickThread, switchTo]);
 
   const shown = useMemo(() => {
     if (scope === "files") {

@@ -1,4 +1,4 @@
-import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, PanelTop, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Search, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, PanelTop, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Search, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Users, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
@@ -7,6 +7,7 @@ import { Credit, environmentText, issueUrl, SHOW_SHORTCUTS_EVENT, useCopyDiagnos
 import { checkedAt, installText, showGoBack, showUpdate, updateStatus } from "../components/Update.js";
 import { LANGUAGES, systemLanguageName } from "../i18n/index.js";
 import { startTour } from "../components/Tour.js";
+import { AccountsCard } from "../components/AccountsCard.js";
 import { ComputerCard } from "../components/ComputerCard.js";
 import { CompanionCard } from "../components/CompanionCard.js";
 import { SecurityCard } from "../components/SecurityCard.js";
@@ -445,6 +446,11 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
               />
             </Field>
           </div>
+
+          <div className="section-title" id="settings-accounts">
+            <Users size={13} /> {t("accounts.title")}
+          </div>
+          <AccountsCard />
 
           <div className="section-title" id="settings-together">
             <MessagesSquare size={13} /> {t("settings.together")}

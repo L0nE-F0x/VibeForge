@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { applyEnvOverrides } from "../accounts.js";
 import { cleanModel, effortLevels } from "../../shared/launch-options.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
 import { brainKind, PLAN_SCHEMA, type BrainOptions, type ClaudeInlineImage } from "../orchestrator.js";
@@ -34,6 +35,7 @@ export interface ClaudeStreamTurnRequest {
   cwd: string;
   signal: AbortSignal;
   timeoutMs: number;
+  extraEnv?: Record<string, string | null>;
   onEarlySay?: (say: string) => void;
 }
 
@@ -179,11 +181,17 @@ export class PlannerSessionPool {
     if (victim) this.dropEntry(victim);
   }
 
-  private spawnSession(key: string, binPath: string, args: string[], cwd: string): WarmClaudeSession {
+  private spawnSession(
+    key: string,
+    binPath: string,
+    args: string[],
+    cwd: string,
+    extraEnv?: Record<string, string | null>,
+  ): WarmClaudeSession {
     this.evictIfFull();
     const child = spawn(binPath, args, {
       cwd: path.resolve(cwd),
-      env: plannerEnv(),
+      env: plannerEnv(applyEnvOverrides(process.env, extraEnv)),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     });
@@ -266,7 +274,8 @@ export class PlannerSessionPool {
     const effort = normalizedClaudeEffort(req.row, req.opts.effort);
     const resolvedCwd = path.resolve(req.cwd);
     const rulesDigest = createHash("sha256").update(req.opts.rules).digest("hex").slice(0, 12);
-    const sessionKey = `${req.binPath}\0${resolvedCwd}\0${req.opts.sessionId}\0${model}\0${effort}\0${rulesDigest}`;
+    const envDigest = req.extraEnv ? JSON.stringify(Object.entries(req.extraEnv).sort(([a], [b]) => a.localeCompare(b))) : "";
+    const sessionKey = `${req.binPath}\0${resolvedCwd}\0${req.opts.sessionId}\0${model}\0${effort}\0${rulesDigest}\0${envDigest}`;
 
     const existing = this.sessions.get(sessionKey);
     if (existing && (existing.dead || existing.busy || existing.child.exitCode !== null)) {
@@ -274,7 +283,7 @@ export class PlannerSessionPool {
     }
     const reusable = this.sessions.get(sessionKey);
     const reused = Boolean(reusable && !reusable.dead && !reusable.busy && reusable.child.exitCode === null);
-    const entry = reused && reusable ? reusable : this.spawnSession(sessionKey, req.binPath, args, resolvedCwd);
+    const entry = reused && reusable ? reusable : this.spawnSession(sessionKey, req.binPath, args, resolvedCwd, req.extraEnv);
     entry.stderr = "";
     entry.busy = true;
     this.touchIdle(entry);

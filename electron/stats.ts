@@ -1,7 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import { gitActivity, githubActivity, type Activity, type ActivitySource } from "../src/core/activity.js";
-import { PlanWatcher } from "../src/core/plans.js";
+import { isAccountProviderId, type AccountProviderId } from "../src/shared/accounts.js";
+import { PlanWatcher, PLAN_ORDER, type PlanId } from "../src/core/plans.js";
 import { quotaNote, QuotaAlerts } from "../src/core/quota-alerts.js";
 import { UsageScanner, type PeerUsageInput, type UsageSummary } from "../src/core/usage.js";
 import { SECURITY_ERRORS } from "../src/shared/security.js";
@@ -64,7 +65,13 @@ export class Stats {
       onChanged: () => this.onLocalUsageChanged?.(),
       workspaces: () => ctx.service?.listWorkspaces().workspaces ?? [],
     });
-    this.plans = new PlanWatcher({ home: os.homedir(), file: path.join(dataRoot, "plans.json"), agent: `VibeForge/${version}` });
+    this.plans = new PlanWatcher({
+      home: os.homedir(),
+      file: path.join(dataRoot, "plans.json"),
+      agent: `VibeForge/${version}`,
+      resolveAccountEnv: () => ctx.service?.activeAccountEnv?.() ?? {},
+      activeAccountKey: (id) => (isAccountProviderId(id) ? (ctx.service?.activeAccountId?.(id) ?? "main") : "main"),
+    });
     this.quotaAlerts = new QuotaAlerts(path.join(dataRoot, "quota-alerts.json"));
     this.activity = new ActivityCache((source, paths, now) =>
       source === "github"
@@ -74,6 +81,13 @@ export class Stats {
           })
         : gitActivity(paths, now),
     );
+  }
+
+  /** Drops cached plan readings for `provider` after a one-click account switch so the next read asks the new account. */
+  invalidatePlans(provider: AccountProviderId): void {
+    if ((PLAN_ORDER as readonly string[]).includes(provider)) {
+      this.plans.invalidateProvider(provider as PlanId);
+    }
   }
 
   /** Connects token usage to Sync so paired machines can pool daily counts without circular setup. */

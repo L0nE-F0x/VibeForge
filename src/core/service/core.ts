@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { applyEnvOverrides } from "../accounts.js";
+import type { AccountProviderId } from "../../shared/accounts.js";
 import { newCompanionToken, normalizeCompanion } from "../companion.js";
 import { prepareCodexEffortArgs } from "../codex-effort.js";
 import { instructionArgs, launchOptionArgs, planLaunch, programOf, resumeArgsFromTranscript, withAvailability } from "../engines.js";
@@ -65,8 +67,10 @@ export interface ResolvedEngine {
   binPath: string;
   harness?: ConcreteLocalHarness | null;
   extraArgs?: string[];
-  env?: Record<string, string>;
+  env?: Record<string, string | null>;
   localModel?: string;
+  accountId?: string | null;
+  accountLabel?: string | null;
 }
 
 /** Strip terminal escape sequences so post-exit resume commands in raw scrollback read cleanly. */
@@ -157,6 +161,17 @@ export class ServiceCore {
   private readonly localProbeCache = new Map<string, LocalServerProbe>();
   private readonly knownLocalModels = new Set<string>();
   private agyCatalogEntries: AgyModelEntry[] = [];
+  /** Connected by TeamService so engine resolution, planning, and Codex lookups honor active multi-account selections. */
+  accountEnvProvider: ((row: Pick<EngineRow, "id" | "bin">) => { env: Record<string, string | null>; accountId: string | null; accountLabel: string | null }) | null = null;
+  activeAccountHomeProvider: ((providerId: AccountProviderId) => string | null) | null = null;
+
+  accountEnvForRow(row: Pick<EngineRow, "id" | "bin">): { env: Record<string, string | null>; accountId: string | null; accountLabel: string | null } {
+    return this.accountEnvProvider?.(row) ?? { env: {}, accountId: null, accountLabel: null };
+  }
+
+  activeAccountHome(providerId: AccountProviderId): string | null {
+    return this.activeAccountHomeProvider?.(providerId) ?? null;
+  }
 
   getAgyCatalog(): readonly AgyModelEntry[] {
     return this.agyCatalogEntries;
@@ -648,7 +663,15 @@ export class ServiceCore {
     const row = rows.find((engine) => engine.id === engineId);
     if (!row) return null;
     const binPath = this.options.host.resolveBin(row.bin);
-    return binPath ? { row, binPath } : null;
+    if (!binPath) return null;
+    const account = this.accountEnvForRow(row);
+    return {
+      row,
+      binPath,
+      ...(Object.keys(account.env).length ? { env: account.env } : {}),
+      ...(account.accountId ? { accountId: account.accountId } : {}),
+      ...(account.accountLabel ? { accountLabel: account.accountLabel } : {}),
+    };
   }
 
   requireEngine(engineId: string, opts?: { model?: string }): ResolvedEngine {
@@ -1380,16 +1403,19 @@ export class ServiceCore {
       if (hasSettings(launchRow.args)) launchRow = { ...launchRow, args: withAgySettings(launchRow.args, agyPatch) };
       else launchArgs = withAgySettings(launchArgs, agyPatch);
     }
+    const spawnEnv = input.engine.env;
+    const effectiveEnv = applyEnvOverrides(process.env, spawnEnv);
+    const codexLookupHome = spawnEnv?.CODEX_HOME ? undefined : this.options.home;
     if (launchKind(launchRow) === "codex") {
-      launchArgs = await prepareCodexEffortArgs(launchRow, input.engine.binPath, launchArgs, { home: this.options.home });
+      launchArgs = await prepareCodexEffortArgs(launchRow, input.engine.binPath, launchArgs, { home: codexLookupHome, env: effectiveEnv });
     }
     const instArgv =
       input.instructions || input.allowVibeforge
-        ? instructionArgs(input.engine.row, input.instructions ?? "", { allowVibeforge: input.allowVibeforge, home: this.options.home })
+        ? instructionArgs(input.engine.row, input.instructions ?? "", { allowVibeforge: input.allowVibeforge, home: codexLookupHome, env: effectiveEnv })
         : [];
     const instRecord =
       input.instructions || input.allowVibeforge
-        ? instructionArgs(input.engine.row, input.instructions ? "{VibeForge note}" : "", { allowVibeforge: input.allowVibeforge, home: this.options.home })
+        ? instructionArgs(input.engine.row, input.instructions ? "{VibeForge note}" : "", { allowVibeforge: input.allowVibeforge, home: codexLookupHome, env: effectiveEnv })
         : [];
     const plan = planLaunch(launchRow, input.engine.binPath, {
       prompt: opening ? null : promptText,
@@ -1468,6 +1494,8 @@ export class ServiceCore {
       launchOptions: savedLaunchOptions,
       ...(agyOrch ? { agyOrchestrator: agyOrch } : {}),
       ...(input.cliMode?.trim() ? { cliMode: input.cliMode.trim() } : {}),
+      ...(input.engine.accountId ? { accountId: input.engine.accountId } : {}),
+      ...(input.engine.accountLabel ? { accountLabel: input.engine.accountLabel } : {}),
     };
     this.store.saveRun(meta);
     let spawned: { ptyId: string; pid: number; ptyToken?: string };
@@ -1520,6 +1548,8 @@ export class ServiceCore {
       ...(input.placeInCode ? { placeInCode: true } : {}),
       ...(input.continuedFrom ? { continuedFrom: input.continuedFrom } : {}),
       ...(input.engine.localModel ? { localModel: input.engine.localModel } : {}),
+      ...(input.engine.accountId ? { accountId: input.engine.accountId } : {}),
+      ...(input.engine.accountLabel ? { accountLabel: input.engine.accountLabel } : {}),
     });
     if (input.chatId) {
       const chat = this.store.getChat(input.chatId);

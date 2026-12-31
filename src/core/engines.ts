@@ -295,9 +295,9 @@ export const LEAD_COMMANDS = ["tell", "who", "inbox", "task", "apply", "remember
  * VibeForge holds its tasks itself under Ask first. It goes first, because `--allowedTools` takes
  * every word up to the next option.
  */
-export function instructionArgs(row: EngineRow, text: string, opts: { allowVibeforge?: boolean; codexOwn?: () => boolean; home?: string } = {}): string[] {
+export function instructionArgs(row: EngineRow, text: string, opts: { allowVibeforge?: boolean; codexOwn?: () => boolean; home?: string; env?: NodeJS.ProcessEnv } = {}): string[] {
   const name = `${row.id} ${path.basename(row.bin)}`.toLowerCase();
-  const codexOwn = opts.codexOwn ?? (() => codexHasInstructions(opts.home));
+  const codexOwn = opts.codexOwn ?? (() => codexHasInstructions(opts.home, opts.env));
   if (/\bclaude\b/.test(name)) {
     const allow = opts.allowVibeforge ? ["--allowedTools", ...LEAD_COMMANDS.map((command) => `Bash(vibeforge ${command}:*)`)] : [];
     return text ? [...allow, "--append-system-prompt", text] : allow;

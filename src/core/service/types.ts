@@ -37,8 +37,8 @@ export type { TaskChecklistItem };
 export interface SpawnRequest {
   cwd: string;
   argv: string[];
-  /** Ephemeral per-spawn environment variables (e.g. pointing a local CLI session at a local server). */
-  env?: Record<string, string>;
+  /** Ephemeral per-spawn environment variables (Local AI overrides or multi-account env vars; null unsets inherited keys). */
+  env?: Record<string, string | null>;
   /** Run directory the PTY host writes scrollback, the final screen, and a text transcript into. */
   runDir: string | null;
   /** Pasted once the CLI has drawn its UI and gone quiet. */

@@ -693,6 +693,22 @@ const ALLOWED_SPAWN_ENV = new Set([
   "PI_CODING_AGENT_DIR",
   "PI_OFFLINE",
   "VIBEFORGE_LOCAL_API_KEY",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "GEMINI_CLI_HOME",
+  "GROK_HOME",
+  "KIMI_CODE_HOME",
+  "KIMI_SHARE_DIR",
+  "COPILOT_HOME",
+  "OMARCHY_AGENT_CLAUDE_HOME",
+  "OMARCHY_AGENT_CODEX_HOME",
+  "OMARCHY_AGENT_GROK_HOME",
+  "VIBEFORGE_ACCOUNT_PIN_CLAUDE",
+  "VIBEFORGE_ACCOUNT_PIN_CODEX",
+  "VIBEFORGE_ACCOUNT_PIN_GEMINI",
+  "VIBEFORGE_ACCOUNT_PIN_GROK",
+  "VIBEFORGE_ACCOUNT_PIN_KIMI",
+  "VIBEFORGE_ACCOUNT_PIN_COPILOT",
 ]);
 
 /** @param {Extract<PtyRequest, { op: "spawn" }>} msg */
@@ -712,7 +728,9 @@ function spawnSession(msg) {
   for (const key of ["TMUX", "TMUX_PANE", "STY", "WINDOW", "WINDOWID", "TERMCAP", "COLUMNS", "LINES"]) delete env[key];
   if (msg.env && typeof msg.env === "object") {
     for (const [key, value] of Object.entries(msg.env)) {
-      if (typeof key === "string" && typeof value === "string" && ALLOWED_SPAWN_ENV.has(key)) env[key] = value;
+      if (typeof key !== "string" || !ALLOWED_SPAWN_ENV.has(key)) continue;
+      if (value === null) delete env[key];
+      else if (typeof value === "string") env[key] = value;
     }
   }
   env.TERM = "xterm-256color";
