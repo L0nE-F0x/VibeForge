@@ -95,7 +95,7 @@ export class AccountsDesk {
   /** True if `ptyId` was started by `startLogin` for an account sign-in flow. */
   handlePtyExit(ptyId: string): boolean {
     if (!this.loginPtys.delete(ptyId)) return false;
-    if (!this.core.isClosed()) this.core.emit("accounts");
+    if (!this.core.isClosed) this.core.emit("accounts");
     return true;
   }
 
@@ -125,7 +125,7 @@ export class AccountsDesk {
           active: acc.id === state.active,
           managed: !acc.primary && !acc.home && isManagedAccountDir(home, dataRoot, providerId),
           home,
-          identity: readAccountIdentity(spec, home, userHome, now),
+          identity: hasMultiple ? readAccountIdentity(spec, home, userHome, now) : { signedIn: false, unchecked: true },
         };
       });
 

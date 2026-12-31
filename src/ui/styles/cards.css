@@ -1040,6 +1040,12 @@
   display: none;
 }
 
+@media (max-width: 640px) {
+  .account-switcher-bar > .account-pills:nth-child(n + 2) {
+    display: none;
+  }
+}
+
 .account-pills {
   display: inline-flex;
   align-items: center;

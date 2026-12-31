@@ -191,10 +191,6 @@ export class ServiceCore {
   private flushQueued = false;
   protected closed = false;
   private closePromise: Promise<void> | null = null;
-
-  isClosed(): boolean {
-    return this.closed;
-  }
   readonly settled: Promise<void>;
   /** Resolves once runs cut off by the last close have their end snapshots (see settleCutOffSnapshots). */
   readonly lateSnapshots: Promise<void>;

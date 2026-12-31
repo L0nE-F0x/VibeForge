@@ -107,6 +107,25 @@ describe("multi-account registry and core provisioning", () => {
     expect(h.svc.activeAccountHomeProvider?.("claude")).toBeNull();
   });
 
+  it("skips reading local CLI credential files until a provider has two or more accounts", () => {
+    const h = createHarness();
+    const now = Date.parse("2026-12-31T12:00:00Z");
+    const claudeDir = path.join(h.home, ".claude");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeDir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "t".repeat(40), expiresAt: now + 60_000, rateLimitTier: "default_claude_max_5x", subscriptionType: "max" } }),
+    );
+    fs.writeFileSync(path.join(h.home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "solo@example.com", organizationName: "Solo" } }));
+
+    const single = h.svc.listAccounts().find((p) => p.id === "claude");
+    expect(single?.accounts[0].identity).toEqual({ signedIn: false, unchecked: true });
+
+    h.svc.addAccount({ provider: "claude", label: "Work" });
+    const multi = h.svc.listAccounts().find((p) => p.id === "claude");
+    expect(multi?.accounts[0].identity).toEqual({ signedIn: true, email: "solo@example.com", org: "Solo", plan: "Max 5x" });
+  });
+
   it("provisions isolated 0700 dirs with shared symlinks and copies only non-secret Claude settings", () => {
     const home = tempDir("vf-home-");
     const target = tempDir("vf-target-");

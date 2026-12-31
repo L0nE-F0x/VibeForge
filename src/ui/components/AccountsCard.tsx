@@ -13,6 +13,7 @@ import { tipProps } from "./Tooltip.js";
 import { Button, Chip, Field, Input, Modal, Notice } from "./ui.js";
 
 function identityText(account: AccountView, privacyOn: boolean, t: ReturnType<typeof useT>): string {
+  if (account.identity.unchecked) return "";
   const parts: string[] = [];
   if (account.identity.email) parts.push(privacyOn ? "••••••" : account.identity.email);
   if (account.identity.org) parts.push(privacyOn ? "••••••" : account.identity.org);
@@ -54,7 +55,7 @@ function AccountRow({
   return (
     <div className={`account-row${account.active ? " is-active" : ""}`} data-account-row={`${provider.id}:${account.id}`}>
       <span
-        className={`dot ${account.identity.signedIn && !account.identity.expired ? "exited" : account.identity.expired ? "running" : ""}`}
+        className={`dot ${account.identity.unchecked ? "" : account.identity.signedIn && !account.identity.expired ? "exited" : account.identity.expired ? "running" : ""}`}
         aria-hidden
       />
       <div className="vstack grow" style={{ gap: 1, minWidth: 0 }}>

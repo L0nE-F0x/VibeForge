@@ -272,6 +272,8 @@ export interface AccountsFile {
 
 export interface AccountIdentity {
   signedIn: boolean;
+  /** True when only one account exists so local CLI auth/config files were intentionally not read. */
+  unchecked?: boolean;
   expired?: boolean;
   email?: string;
   org?: string;

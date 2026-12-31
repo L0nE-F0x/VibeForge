@@ -8,6 +8,8 @@ VibeForge never calls a cloud model API and never holds a key to one. Every clou
 
 Plan limits, when you turn them on, read the sign-in Claude Code, Codex, Grok Build, Kimi Code and Muse saved on this machine to ask their providers for your usage, and run Antigravity CLI's own `agy -p /usage --output-format json` for Gemini without touching Antigravity's OAuth credentials. VibeForge never renews, rewrites or keeps any sign-in, and saves only the percentages.
 
+Optional multi-account switching (**Settings → Accounts**) works without storing API keys or copying OAuth tokens. Adding a second account for a CLI isolates it per spawn with that CLI's own config-directory variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `GROK_HOME`, `KIMI_CODE_HOME` / `KIMI_SHARE_DIR`, or `COPILOT_HOME`), links shared history and settings back to the primary folder, and keeps only plain-text labels and the active selection in `accounts.json`. Single-account setups stay completely untouched — VibeForge writes no `accounts.json`, sets no overrides or shims, and does not read local CLI credential files until a provider has two or more accounts. CLIs that keep one login per user session in the system keyring (such as Antigravity CLI) are never tampered with; VibeForge offers a terminal `logout` + `login` helper instead.
+
 ## No telemetry
 
 VibeForge sends no analytics, crash reports or usage data anywhere. Its own log (`~/.local/share/vibeforge/logs/vibeforge.log`) stays on this machine and never holds prompts or terminal output. **Help → Copy diagnostics** and the bug report form are things you send yourself, after reading them.
